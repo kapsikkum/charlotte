@@ -1,0 +1,73 @@
+# Device wireframes traced from our own product photos.
+#
+# build.sh reads one [[device]] table per entry. Photos live outside the
+# repository and are never committed; `photos_dir` is the default location and
+# `build.sh --photos DIR` overrides it. `photo` is relative to that directory
+# (or absolute). `out` is relative to the repository root.
+#
+# trace flags (see tools/trace/README.md):
+#   width            viewBox width
+#   tol              background distance threshold
+#   blur             Gaussian blur before masking
+#   detail           Sobel percentile kept as internal lines (higher = fewer)
+#   min_path_length  tracer drops paths shorter than this (source pixels)
+#   erode            pixels eroded before detail extraction
+# optional `filter` table: flags for tools/wireframes/filter.py, written with
+# underscores (rdp_outline = 0.8 -> --rdp-outline 0.8). `interior = "none"`
+# drops all traced interior detail; `overlay = "<id>"` appends the hand-drawn
+# lines from tools/wireframes/overlays.py. See filter.py --help for defaults.
+# `app` names the muted/accent copies written to crates/app/ui/wireframes/.
+
+photos_dir = "/mnt/nvme-1tb/code/vendor/photos"
+
+[[device]]
+id = "blade-15-2022"
+app = "blade"
+photo = "razer-blade-15-2022.png"
+out = "modules/razer-laptop/wireframes/blade-15-2022.svg"
+width = 300
+tol = 0.2
+blur = 3
+detail = 0.95
+min_path_length = 20
+erode = 5
+filter = { interior = "none", overlay = "blade-15-2022" }
+
+[[device]]
+id = "g502-x"
+app = "g502"
+photo = "logitech-g502-x.png"
+out = "modules/logitech-hidpp/wireframes/g502-x.svg"
+width = 140
+tol = 0.25
+blur = 4
+detail = 0.95
+min_path_length = 20
+erode = 6
+filter = { interior = "none", overlay = "g502-x" }
+
+[[device]]
+id = "g512"
+app = "g512"
+photo = "logitech-g512.png"
+out = "modules/logitech-hidpp/wireframes/g512.svg"
+width = 340
+tol = 0.25
+blur = 4
+detail = 0.95
+min_path_length = 20
+erode = 6
+filter = { interior = "none", overlay = "g512", rdp_outline = 0.8 }
+
+[[device]]
+id = "g933"
+app = "g933"
+photo = "logitech-g933.png"
+out = "modules/logitech-hidpp/wireframes/g933.svg"
+width = 220
+tol = 0.25
+blur = 4
+detail = 0.95
+min_path_length = 20
+erode = 6
+filter = { interior = "none", overlay = "g933" }
