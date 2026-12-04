@@ -16,4 +16,5 @@ charlotte-codecs = { path = "../codecs" }
 charlotte-device-core = { path = "../device-core" }
 charlotte-hid = { path = "../hid" }
 charlotte-module-host = { path = "../module-host" }
+charlotte-platform = { path = "../platform" }
 serde_json = { workspace = true }

@@ -55,7 +55,9 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::DumpVm(discovery))
         }
-        Some("--dump" | "--list-modules" | "--set" | "--probe") => Ok(Command::Cli(args.to_vec())),
+        Some("--dump" | "--list-modules" | "--set" | "--probe" | "--permissions" | "--install-udev") => {
+            Ok(Command::Cli(args.to_vec()))
+        }
         Some(other) => Err(format!("unknown command {other}")),
     }
 }
@@ -266,6 +268,13 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
     {
         let weak = app.as_weak();
         let state = Rc::clone(&state);
+        app.on_grant_access(|| {
+            // polkit prompts once; the helper installs the udev rule as root.
+            std::thread::spawn(|| {
+                let _ = charlotte_core::run(["--install-udev".to_string()]);
+            });
+        });
+
         app.on_refresh(move || {
             let Some(ui) = weak.upgrade() else {
                 return;

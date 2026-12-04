@@ -8,3 +8,4 @@ design/photos/
 modules/*/bin/
 *.corrupt-*
 /design/*.png
+/.push-list.json

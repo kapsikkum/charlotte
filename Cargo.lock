@@ -730,6 +730,7 @@ dependencies = [
  "charlotte-device-core",
  "charlotte-hid",
  "charlotte-module-host",
+ "charlotte-platform",
  "serde_json",
 ]
 
