@@ -72,8 +72,11 @@ pub const EFFECT_OPTIONS: &[(&str, &str)] = &[
     ("breathing", "Breathing"),
 ];
 
-pub const LOGO_OPTIONS: &[(&str, &str)] =
-    &[("off", "Off"), ("static", "Static"), ("breathing", "Breathing")];
+pub const LOGO_OPTIONS: &[(&str, &str)] = &[
+    ("off", "Off"),
+    ("static", "Static"),
+    ("breathing", "Breathing"),
+];
 
 /// `Some` only when the descriptor lists `feature`.
 fn gate(profile: &crate::ec::Profile, feature: &str) -> bool {
@@ -93,7 +96,14 @@ fn enum_caps(label: &str, options: &[(&str, &str)]) -> SettingCaps {
     caps
 }
 
-fn slider(label: &str, min: f64, max: f64, step: f64, unit: &str, default: Option<Value>) -> SettingCaps {
+fn slider(
+    label: &str,
+    min: f64,
+    max: f64,
+    step: f64,
+    unit: &str,
+    default: Option<Value>,
+) -> SettingCaps {
     let mut caps = SettingCaps::new(SettingKind::Slider, label);
     caps.min = Some(min);
     caps.max = Some(max);
@@ -116,14 +126,26 @@ pub fn settings(ec: &dyn Ec) -> BTreeMap<String, SettingCaps> {
     let mut map = BTreeMap::new();
 
     if gate(profile, "perf") {
-        map.insert(KEY_PERF_MODE.to_owned(), enum_caps("Performance mode", PERF_MODE_OPTIONS));
-        map.insert(KEY_CPU_BOOST.to_owned(), enum_caps("CPU boost", CPU_BOOST_OPTIONS));
-        map.insert(KEY_GPU_BOOST.to_owned(), enum_caps("GPU boost", GPU_BOOST_OPTIONS));
+        map.insert(
+            KEY_PERF_MODE.to_owned(),
+            enum_caps("Performance mode", PERF_MODE_OPTIONS),
+        );
+        map.insert(
+            KEY_CPU_BOOST.to_owned(),
+            enum_caps("CPU boost", CPU_BOOST_OPTIONS),
+        );
+        map.insert(
+            KEY_GPU_BOOST.to_owned(),
+            enum_caps("GPU boost", GPU_BOOST_OPTIONS),
+        );
     }
 
     if gate(profile, "fan") {
         let (min, max) = profile.fan_rpm;
-        map.insert(KEY_FAN_MODE.to_owned(), enum_caps("Fan control", FAN_MODE_OPTIONS));
+        map.insert(
+            KEY_FAN_MODE.to_owned(),
+            enum_caps("Fan control", FAN_MODE_OPTIONS),
+        );
         map.insert(
             KEY_FAN_RPM.to_owned(),
             slider(
@@ -142,8 +164,14 @@ pub fn settings(ec: &dyn Ec) -> BTreeMap<String, SettingCaps> {
             map.insert(KEY_FAN2_RPM.to_owned(), readout("Fan 2", Some("RPM")));
         }
         if probe.temperatures {
-            map.insert(KEY_CPU_TEMP.to_owned(), readout("CPU temperature", Some("°C")));
-            map.insert(KEY_GPU_TEMP.to_owned(), readout("GPU temperature", Some("°C")));
+            map.insert(
+                KEY_CPU_TEMP.to_owned(),
+                readout("CPU temperature", Some("°C")),
+            );
+            map.insert(
+                KEY_GPU_TEMP.to_owned(),
+                readout("GPU temperature", Some("°C")),
+            );
         }
     }
 
@@ -161,11 +189,21 @@ pub fn settings(ec: &dyn Ec) -> BTreeMap<String, SettingCaps> {
     if gate(profile, "kbd-backlight") {
         map.insert(
             KEY_BRIGHTNESS.to_owned(),
-            slider("Keyboard brightness", 0.0, 100.0, 10.0, "%", Some(Value::Int(100))),
+            slider(
+                "Keyboard brightness",
+                0.0,
+                100.0,
+                10.0,
+                "%",
+                Some(Value::Int(100)),
+            ),
         );
     }
     if gate(profile, "kbd-lighting") {
-        map.insert(KEY_EFFECT.to_owned(), enum_caps("Keyboard effect", EFFECT_OPTIONS));
+        map.insert(
+            KEY_EFFECT.to_owned(),
+            enum_caps("Keyboard effect", EFFECT_OPTIONS),
+        );
     }
     if gate(profile, "lid-logo") {
         map.insert(KEY_LOGO.to_owned(), enum_caps("Logo", LOGO_OPTIONS));
@@ -317,7 +355,10 @@ mod tests {
         assert_eq!(info.model, "Razer Blade 15 (2022)");
         let ids: Vec<&str> = info.panels.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["performance", "fans", "lighting", "battery"]);
-        assert!(!ids.contains(&"display"), "the EC exposes no display control");
+        assert!(
+            !ids.contains(&"display"),
+            "the EC exposes no display control"
+        );
 
         let rpm = &info.settings[KEY_FAN_RPM];
         assert_eq!(rpm.min, Some(3500.0));
@@ -335,7 +376,10 @@ mod tests {
             .filter_map(|o| o.value.as_str())
             .collect();
         assert_eq!(modes, ["balanced", "performance", "custom", "silent"]);
-        assert_eq!(info.wireframe.as_deref(), Some("wireframes/blade-15-2022.svg"));
+        assert_eq!(
+            info.wireframe.as_deref(),
+            Some("wireframes/blade-15-2022.svg")
+        );
     }
 
     #[test]

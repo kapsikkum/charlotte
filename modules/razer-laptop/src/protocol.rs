@@ -2,7 +2,7 @@
 
 use charlotte_device_core::Value;
 use serde::Deserialize;
-use serde_json::{json, Value as JsonValue};
+use serde_json::{Value as JsonValue, json};
 
 use crate::ec::EcError;
 
@@ -38,8 +38,7 @@ pub fn parse(line: &str) -> Result<Request, EcError> {
     if !raw.is_object() {
         return Err(EcError::Protocol("request must be a JSON object".into()));
     }
-    serde_json::from_value(raw)
-        .map_err(|e| EcError::Protocol(format!("malformed request: {e}")))
+    serde_json::from_value(raw).map_err(|e| EcError::Protocol(format!("malformed request: {e}")))
 }
 
 pub fn hello_response() -> JsonValue {
@@ -94,7 +93,9 @@ mod tests {
         assert_eq!(parse("{").unwrap_err().code(), "protocol");
         assert_eq!(parse("[]").unwrap_err().code(), "protocol");
         assert_eq!(
-            parse(r#"{"op":"events","timeout_ms":"soon"}"#).unwrap_err().code(),
+            parse(r#"{"op":"events","timeout_ms":"soon"}"#)
+                .unwrap_err()
+                .code(),
             "protocol"
         );
     }

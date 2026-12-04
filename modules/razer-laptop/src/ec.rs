@@ -65,9 +65,9 @@ impl EcError {
                 return match response {
                     ResponseError::Failure => EcError::Rejected(err.to_string()),
                     ResponseError::NotSupported => EcError::Unsupported(err.to_string()),
-                    ResponseError::Busy
-                    | ResponseError::Timeout
-                    | ResponseError::Mismatch => EcError::Busy(err.to_string()),
+                    ResponseError::Busy | ResponseError::Timeout | ResponseError::Mismatch => {
+                        EcError::Busy(err.to_string())
+                    }
                 };
             }
         }
@@ -104,7 +104,11 @@ impl Profile {
             name: descriptor.name.to_owned(),
             model_number: descriptor.model_number_prefix.to_owned(),
             pid: descriptor.pid,
-            features: descriptor.features.iter().map(|f| (*f).to_owned()).collect(),
+            features: descriptor
+                .features
+                .iter()
+                .map(|f| (*f).to_owned())
+                .collect(),
             fan_rpm: descriptor.fan_rpm_range,
         }
     }
@@ -241,7 +245,10 @@ impl<T: HidTransport> Ec for RealEc<T> {
     }
 
     fn fan_actual(&self, fan_zone: u8) -> Result<u16, EcError> {
-        map(command::get_fan_actual_rpm(&self.transport, zone(fan_zone)?))
+        map(command::get_fan_actual_rpm(
+            &self.transport,
+            zone(fan_zone)?,
+        ))
     }
 
     fn battery_care(&self) -> Result<BatteryCare, EcError> {

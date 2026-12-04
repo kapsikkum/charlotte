@@ -25,7 +25,7 @@ use charlotte_hidpp::features::dpi::DpiRange;
 use charlotte_hidpp::features::firmware;
 use charlotte_hidpp::features::lighting::{LedEffect, LedState, Rgb};
 use charlotte_hidpp::{Device, HidppError};
-use serde_json::{json, Map, Value as JsonValue};
+use serde_json::{Map, Value as JsonValue, json};
 
 /// Protocol version implemented by this module.
 const PROTOCOL_VERSION: u64 = 1;
@@ -96,7 +96,10 @@ fn main() {
                 let id = string_field(object, "id");
                 match id {
                     Some(id) => match service.read(id) {
-                        Ok(snapshot) => (serde_json::to_value(snapshot).unwrap_or(JsonValue::Null), false),
+                        Ok(snapshot) => (
+                            serde_json::to_value(snapshot).unwrap_or(JsonValue::Null),
+                            false,
+                        ),
                         Err(error) => (error_response(error), false),
                     },
                     None => (
@@ -348,9 +351,9 @@ impl Service {
         let mut found = None;
         if let Some(live) = entry.live.as_mut() {
             let now = Instant::now();
-            let due = live
-                .last_battery_at
-                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(BATTERY_POLL_SECONDS));
+            let due = live.last_battery_at.is_none_or(|last| {
+                now.duration_since(last) >= Duration::from_secs(BATTERY_POLL_SECONDS)
+            });
             if live.caps.battery && due {
                 if let Ok(battery) = live.device.battery() {
                     let current = (battery.level, battery.charging);
@@ -457,7 +460,10 @@ fn probe(
     initial_battery: Option<BatteryStatus>,
 ) -> Caps {
     let name = device.name().ok();
-    let firmware = device.firmware().ok().map(|entities| firmware::display(&entities));
+    let firmware = device
+        .firmware()
+        .ok()
+        .map(|entities| firmware::display(&entities));
 
     let dpi_state = device.dpi().ok();
     let dpi = dpi_state
@@ -516,7 +522,12 @@ fn unique_id(item: &Discovered, seen: &mut HashMap<String, u32>) -> String {
         .as_deref()
         .map(slug)
         .filter(|key| !key.is_empty())
-        .or_else(|| item.product.as_deref().map(slug).filter(|key| !key.is_empty()))
+        .or_else(|| {
+            item.product
+                .as_deref()
+                .map(slug)
+                .filter(|key| !key.is_empty())
+        })
         .unwrap_or_else(|| "device".to_owned());
     let base = format!("{:04x}-{key}", item.pid);
     let count = seen.entry(base.clone()).or_insert(0);
@@ -670,7 +681,13 @@ fn build_panels(settings: &BTreeMap<String, SettingCaps>) -> Vec<Panel> {
         .filter(|key| settings.contains_key(*key))
         .map(str::to_owned)
         .collect();
-    push_panel(&mut panels, &mut order, "performance", "Performance", performance);
+    push_panel(
+        &mut panels,
+        &mut order,
+        "performance",
+        "Performance",
+        performance,
+    );
 
     let buttons: Vec<String> = ["buttons.count", "buttons.map"]
         .into_iter()
@@ -754,7 +771,10 @@ fn read_entry(entry: &mut Entry) -> Result<Snapshot, ModuleError> {
     }
     if caps.rates.is_some() {
         if let Ok(rate) = live.device.report_rate() {
-            state.insert("pointer.report_rate".to_owned(), Value::Int(i64::from(rate)));
+            state.insert(
+                "pointer.report_rate".to_owned(),
+                Value::Int(i64::from(rate)),
+            );
         }
     }
 
@@ -841,10 +861,9 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
                     "report rate must be positive".to_owned(),
                 ));
             }
-            let rates = caps
-                .rates
-                .as_ref()
-                .ok_or_else(|| ModuleError::Unsupported("report rate is not supported".to_owned()))?;
+            let rates = caps.rates.as_ref().ok_or_else(|| {
+                ModuleError::Unsupported("report rate is not supported".to_owned())
+            })?;
             let wanted = rates
                 .iter()
                 .copied()
@@ -872,14 +891,13 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
             Ok(Value::Int(if actual { 100 } else { 0 }))
         }
         "lighting.effect" => {
-            let led = caps
-                .led
-                .as_ref()
-                .ok_or_else(|| ModuleError::Unsupported("lighting effects are not supported".to_owned()))?;
+            let led = caps.led.as_ref().ok_or_else(|| {
+                ModuleError::Unsupported("lighting effects are not supported".to_owned())
+            })?;
             let raw = serde_json::to_value(value).unwrap_or(JsonValue::Null);
-            let object = raw
-                .as_object()
-                .ok_or_else(|| ModuleError::Rejected("effect value must be an object".to_owned()))?;
+            let object = raw.as_object().ok_or_else(|| {
+                ModuleError::Rejected("effect value must be an object".to_owned())
+            })?;
             for (zone_id, zone_value) in object {
                 let zone = led
                     .zones
@@ -953,8 +971,8 @@ fn parse_effect(value: &JsonValue) -> Result<LedEffect, ModuleError> {
     match kind {
         "off" => Ok(LedEffect::off()),
         "fixed" => {
-            let color = color
-                .ok_or_else(|| ModuleError::Rejected("fixed needs a colour".to_owned()))?;
+            let color =
+                color.ok_or_else(|| ModuleError::Rejected("fixed needs a colour".to_owned()))?;
             Ok(LedEffect::fixed(color))
         }
         "breathing" => {
@@ -1034,14 +1052,18 @@ mod tests {
         assert_eq!(breathing.period, 2500);
         assert_eq!(breathing.intensity, 40);
 
-        let cycle = parse_effect(&json!({"effect": "cycle", "intensity": 70, "period": 1000})).unwrap();
+        let cycle =
+            parse_effect(&json!({"effect": "cycle", "intensity": 70, "period": 1000})).unwrap();
         assert_eq!(cycle.period, 1000);
         assert!(cycle.color.is_none());
     }
 
     #[test]
     fn off_effect_needs_nothing_else() {
-        assert_eq!(parse_effect(&json!({"effect": "off"})).unwrap(), LedEffect::off());
+        assert_eq!(
+            parse_effect(&json!({"effect": "off"})).unwrap(),
+            LedEffect::off()
+        );
     }
 
     #[test]
@@ -1082,10 +1104,8 @@ mod tests {
             settings: BTreeMap::new(),
             extra: Extra::new(),
         };
-        info.settings.insert(
-            "device.firmware".to_owned(),
-            readout("Firmware", None),
-        );
+        info.settings
+            .insert("device.firmware".to_owned(), readout("Firmware", None));
         let mut entry = Entry { info, live: None };
         assert!(matches!(
             apply_entry(&mut entry, "device.firmware", &Value::from("x")),

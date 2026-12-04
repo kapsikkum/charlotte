@@ -65,10 +65,7 @@ fn enumerate_declares_the_blade_15_2022_and_its_panels() {
     assert_eq!(device["model"], json!("Razer Blade 15 (2022)"));
     assert_eq!(device["pid"], json!(0x028a));
     assert_eq!(device["transport"], json!("usb"));
-    assert_eq!(
-        device["wireframe"],
-        json!("wireframes/blade-15-2022.svg")
-    );
+    assert_eq!(device["wireframe"], json!("wireframes/blade-15-2022.svg"));
 
     let panels: Vec<&str> = device["panels"]
         .as_array()
@@ -113,10 +110,7 @@ fn read_maps_simulated_registers_to_state_and_sensors() {
 
     let sensors = response["sensors"].as_array().unwrap();
     let ids: Vec<&str> = sensors.iter().map(|s| s["id"].as_str().unwrap()).collect();
-    assert_eq!(
-        ids,
-        ["fan1", "fan2", "cpu_temp", "gpu_temp", "charger_w"]
-    );
+    assert_eq!(ids, ["fan1", "fan2", "cpu_temp", "gpu_temp", "charger_w"]);
 }
 
 #[test]

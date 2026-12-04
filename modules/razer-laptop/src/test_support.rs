@@ -48,7 +48,6 @@ impl ScriptedTransport {
             Ok(reply)
         })
     }
-
 }
 
 impl HidTransport for ScriptedTransport {

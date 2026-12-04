@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use charlotte_device_core::{Snapshot, Value};
-use serde_json::{json, Value as JsonValue};
+use serde_json::{Value as JsonValue, json};
 
 use crate::caps;
 use crate::ec::{self, Ec, EcError};
@@ -149,8 +149,9 @@ impl Module {
                 Err(error) => protocol::error_response(&error),
             },
             "read" => match self.read(&request.id) {
-                Ok(snapshot) => serde_json::to_value(snapshot)
-                    .unwrap_or_else(|e| protocol::error_response(&EcError::Protocol(e.to_string()))),
+                Ok(snapshot) => serde_json::to_value(snapshot).unwrap_or_else(|e| {
+                    protocol::error_response(&EcError::Protocol(e.to_string()))
+                }),
                 Err(error) => protocol::error_response(&error),
             },
             "apply" => match self.apply(&request) {
@@ -303,8 +304,9 @@ mod tests {
     #[test]
     fn apply_without_a_value_is_rejected() {
         let mut module = canned_module();
-        let response =
-            module.handle(request(r#"{"op":"apply","id":"razer-028a","key":"fan.mode"}"#));
+        let response = module.handle(request(
+            r#"{"op":"apply","id":"razer-028a","key":"fan.mode"}"#,
+        ));
         assert_eq!(response["error"]["code"], json!("rejected"));
     }
 
@@ -312,8 +314,9 @@ mod tests {
     fn events_return_timeout_when_nothing_changed() {
         let mut module = canned_module();
         module.handle(request(r#"{"op":"read","id":"razer-028a"}"#));
-        let response =
-            module.handle(request(r#"{"op":"events","id":"razer-028a","timeout_ms":10}"#));
+        let response = module.handle(request(
+            r#"{"op":"events","id":"razer-028a","timeout_ms":10}"#,
+        ));
         assert_eq!(response, json!({"timeout": true}));
     }
 

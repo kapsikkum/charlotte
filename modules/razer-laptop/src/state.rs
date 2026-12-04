@@ -186,10 +186,16 @@ pub fn read(ec: &dyn Ec) -> Result<Reading, EcError> {
         state.insert(caps::KEY_PERF_MODE.to_owned(), Value::from(perf_name(perf)));
         if perf == PerfMode::Custom {
             if let Some(boost) = optional(ec.cpu_boost(), "CPU boost") {
-                state.insert(caps::KEY_CPU_BOOST.to_owned(), Value::from(cpu_boost_name(boost)));
+                state.insert(
+                    caps::KEY_CPU_BOOST.to_owned(),
+                    Value::from(cpu_boost_name(boost)),
+                );
             }
             if let Some(boost) = optional(ec.gpu_boost(), "GPU boost") {
-                state.insert(caps::KEY_GPU_BOOST.to_owned(), Value::from(gpu_boost_name(boost)));
+                state.insert(
+                    caps::KEY_GPU_BOOST.to_owned(),
+                    Value::from(gpu_boost_name(boost)),
+                );
             }
         }
     }
@@ -203,20 +209,24 @@ pub fn read(ec: &dyn Ec) -> Result<Reading, EcError> {
         }
         if probe.fan_actual[0] {
             if let Some(rpm) = optional(ec.fan_actual(1), "fan 1 speed") {
-                state.insert(
-                    caps::KEY_FAN1_RPM.to_owned(),
+                state.insert(caps::KEY_FAN1_RPM.to_owned(), Value::from(i64::from(rpm)));
+                sensors.push(sensor(
+                    "fan1",
+                    "Fan 1",
+                    Some("RPM"),
                     Value::from(i64::from(rpm)),
-                );
-                sensors.push(sensor("fan1", "Fan 1", Some("RPM"), Value::from(i64::from(rpm))));
+                ));
             }
         }
         if probe.fan_actual[1] {
             if let Some(rpm) = optional(ec.fan_actual(2), "fan 2 speed") {
-                state.insert(
-                    caps::KEY_FAN2_RPM.to_owned(),
+                state.insert(caps::KEY_FAN2_RPM.to_owned(), Value::from(i64::from(rpm)));
+                sensors.push(sensor(
+                    "fan2",
+                    "Fan 2",
+                    Some("RPM"),
                     Value::from(i64::from(rpm)),
-                );
-                sensors.push(sensor("fan2", "Fan 2", Some("RPM"), Value::from(i64::from(rpm))));
+                ));
             }
         }
         if probe.temperatures {
@@ -283,7 +293,10 @@ pub fn read(ec: &dyn Ec) -> Result<Reading, EcError> {
     if profile.has("kbd-lighting") {
         if let Some(effect) = optional(ec.keyboard_effect(), "keyboard effect") {
             if let Some(effect) = effect {
-                state.insert(caps::KEY_EFFECT.to_owned(), Value::from(effect_name(effect)));
+                state.insert(
+                    caps::KEY_EFFECT.to_owned(),
+                    Value::from(effect_name(effect)),
+                );
             }
         }
     }
@@ -307,8 +320,9 @@ pub fn apply(ec: &dyn Ec, key: &str, requested: &Value) -> Result<Applied, EcErr
 
     match key {
         caps::KEY_PERF_MODE if profile.has("perf") => {
-            let text = name(requested)
-                .ok_or_else(|| rejected(key, "must be one of balanced, performance, custom, silent"))?;
+            let text = name(requested).ok_or_else(|| {
+                rejected(key, "must be one of balanced, performance, custom, silent")
+            })?;
             let mode = parse_perf(text).ok_or_else(|| {
                 rejected(
                     key,
@@ -319,8 +333,9 @@ pub fn apply(ec: &dyn Ec, key: &str, requested: &Value) -> Result<Applied, EcErr
             ec.set_perf_fan(mode, fan)?;
         }
         caps::KEY_CPU_BOOST if profile.has("perf") => {
-            let text = name(requested)
-                .ok_or_else(|| rejected(key, "must be one of low, medium, high, boost, overclock"))?;
+            let text = name(requested).ok_or_else(|| {
+                rejected(key, "must be one of low, medium, high, boost, overclock")
+            })?;
             let boost = parse_cpu_boost(text)
                 .ok_or_else(|| rejected(key, &format!("has unknown value {text:?}")))?;
             require_custom(ec, key)?;
@@ -329,16 +344,19 @@ pub fn apply(ec: &dyn Ec, key: &str, requested: &Value) -> Result<Applied, EcErr
         caps::KEY_GPU_BOOST if profile.has("perf") => {
             let text = name(requested)
                 .ok_or_else(|| rejected(key, "must be one of low, medium or high"))?;
-            let boost =
-                parse_gpu_boost(text).ok_or_else(|| rejected(key, &format!("has unknown value {text:?}")))?;
+            let boost = parse_gpu_boost(text)
+                .ok_or_else(|| rejected(key, &format!("has unknown value {text:?}")))?;
             require_custom(ec, key)?;
             ec.set_gpu_boost(boost)?;
         }
         caps::KEY_FAN_MODE if profile.has("fan") => {
-            let text = name(requested)
-                .ok_or_else(|| rejected(key, "must be auto or manual"))?;
-            let mode = parse_fan(text)
-                .ok_or_else(|| rejected(key, &format!("has unknown value {text:?}; expected auto or manual")))?;
+            let text = name(requested).ok_or_else(|| rejected(key, "must be auto or manual"))?;
+            let mode = parse_fan(text).ok_or_else(|| {
+                rejected(
+                    key,
+                    &format!("has unknown value {text:?}; expected auto or manual"),
+                )
+            })?;
             let (perf, _) = ec.perf()?;
             ec.set_perf_fan(perf, mode)?;
         }
@@ -362,13 +380,12 @@ pub fn apply(ec: &dyn Ec, key: &str, requested: &Value) -> Result<Applied, EcErr
             let percent = int(requested)
                 .and_then(|v| u8::try_from(v).ok())
                 .ok_or_else(|| rejected(key, "must be a whole percent"))?;
-            let care = BatteryCare::from_percent(percent)
-                .map_err(|e| rejected(key, &e.to_string()))?;
+            let care =
+                BatteryCare::from_percent(percent).map_err(|e| rejected(key, &e.to_string()))?;
             ec.set_battery_care(care)?;
         }
         caps::KEY_BRIGHTNESS if profile.has("kbd-backlight") => {
-            let percent = int(requested)
-                .ok_or_else(|| rejected(key, "must be a percent"))?;
+            let percent = int(requested).ok_or_else(|| rejected(key, "must be a percent"))?;
             if !(0..=100).contains(&percent) {
                 return Err(rejected(key, "must be 0-100 percent"));
             }
@@ -397,11 +414,10 @@ pub fn apply(ec: &dyn Ec, key: &str, requested: &Value) -> Result<Applied, EcErr
     }
 
     let reading = read(ec)?;
-    let actual = reading
-        .state
-        .get(key)
-        .cloned()
-        .ok_or_else(|| EcError::Rejected(format!("device did not report {key} after the write")))?;
+    let actual =
+        reading.state.get(key).cloned().ok_or_else(|| {
+            EcError::Rejected(format!("device did not report {key} after the write"))
+        })?;
     Ok(Applied {
         requested: requested.clone(),
         actual,
@@ -438,7 +454,11 @@ fn event_kind(key: &str) -> Option<EventKind> {
 }
 
 /// Changes between two snapshots, as module events.
-pub fn diff(device: &str, before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>) -> Vec<Event> {
+pub fn diff(
+    device: &str,
+    before: &BTreeMap<String, Value>,
+    after: &BTreeMap<String, Value>,
+) -> Vec<Event> {
     let keys: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
     let mut events = Vec::new();
     for (key, kind) in keys
