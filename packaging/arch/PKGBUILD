@@ -1,0 +1,48 @@
+pkgname=charlotte
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Vendor-neutral control for Razer laptops and Logitech G-series peripherals"
+arch=('x86_64')
+url="https://github.com/kapsikkum/charlotte"
+license=('MIT')
+depends=(
+  'gcc-libs'
+  'fontconfig'
+  'freetype2'
+  'libxkbcommon'
+  'wayland'
+  'libglvnd'
+  'libx11'
+  'libxcursor'
+  'libxi'
+  'libxrandr'
+  'systemd-libs'
+)
+makedepends=('cargo' 'rust' 'pkgconf')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir"
+  cargo build --release --locked -p charlotte-app
+}
+
+package() {
+  cd "$startdir"
+  install -Dm755 target/release/charlotte "$pkgdir/usr/bin/charlotte"
+  install -Dm644 packaging/linux/charlotte.desktop \
+    "$pkgdir/usr/share/applications/charlotte.desktop"
+  install -Dm644 design/logo.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/charlotte.svg"
+  install -Dm644 packaging/linux/60-charlotte.rules \
+    "$pkgdir/usr/lib/udev/rules.d/60-charlotte.rules"
+
+  for module in "$startdir"/modules/*/; do
+    [ -f "$module/module.toml" ] || continue
+    case "$(basename "$module")" in
+      mock) continue ;;
+    esac
+    mkdir -p "$pkgdir/usr/lib/charlotte/modules"
+    cp -r "$module" "$pkgdir/usr/lib/charlotte/modules/"
+  done
+}

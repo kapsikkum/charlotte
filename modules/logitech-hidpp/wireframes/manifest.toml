@@ -1,0 +1,18 @@
+# logitech-hidpp wireframes
+
+[[device]]
+match = "046d:c099"
+file = "g502-x.svg"
+
+[[device]]
+match = "046d:c33c"
+file = "g512.svg"
+
+[[device]]
+match = "046d:0a5b"
+file = "g933.svg"
+
+[generic]
+keyboard = "generic/keyboard.svg"
+mouse = "generic/mouse.svg"
+headset = "generic/headset.svg"

@@ -1,0 +1,21 @@
+[package]
+name = "razer-laptop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "razer-laptop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+charlotte-device-core = { path = "../../crates/device-core" }
+librazer = { git = "https://github.com/sqmagellan/razer-ctl", rev = "3176a488c764c01967a9fa006ede1297f43caba2", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# The simulated EC is only compiled into the test build; `cargo build` never
+# enables this feature (resolver v3 keeps dev-dependency features out of it).
+librazer = { git = "https://github.com/sqmagellan/razer-ctl", rev = "3176a488c764c01967a9fa006ede1297f43caba2", default-features = false, features = ["sim"] }

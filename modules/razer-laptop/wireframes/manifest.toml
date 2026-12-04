@@ -1,0 +1,8 @@
+# razer-laptop wireframes
+
+[[device]]
+match = "0x028a"
+file = "blade-15-2022.svg"
+
+[generic]
+laptop = "generic/laptop.svg"

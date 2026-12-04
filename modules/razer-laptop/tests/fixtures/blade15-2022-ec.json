@@ -1,0 +1,136 @@
+{
+  "format": "razer-ctl-ec-model/1",
+  "name": "Razer Blade 15 (2022) — synthetic test fixture",
+  "pid": "0x028a",
+  "model_number": "RZ09-0421N",
+  "sources": {
+    "descriptor": "librazer descriptor SUPPORTED: RZ09-0421N, PID 0x028a, fan range 3500-5000",
+    "findings": "docs/FINDINGS.md: command ids, mode table, charge-limit encoding"
+  },
+  "state": {
+    "perf_mode": [2, 2],
+    "fan_mode": [0, 0],
+    "setpoint_rpm": [0, 0],
+    "actual_rpm": [2800, 3000],
+    "cpu_boost": 1,
+    "gpu_boost": 2,
+    "max_fan": 0,
+    "logo_power": 1,
+    "logo_mode": 0,
+    "kbd_brightness": 128,
+    "kbd_effect": 3,
+    "battery_care": 208,
+    "lights_always_on": 0
+  },
+  "fan": {
+    "auto_rpm": [2800, 3000],
+    "manual": "honored",
+    "floor_rpm": 3500,
+    "ceiling_rpm": 5000,
+    "max_fan_rpm": 5000,
+    "slew_rpm_per_s": 30,
+    "hold_rpm": [0, 0],
+    "manual_observed_in": [],
+    "evidence": "synthetic: honored manual is assumed inside the descriptor's 3500-5000 range; this is NOT a hardware measurement and no Razer laptop was attached"
+  },
+  "rules": [
+    {
+      "command": "0x0d02",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0d02, ids from docs/FINDINGS.md"
+    },
+    {
+      "command": "0x0d82",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0d82"
+    },
+    {
+      "command": "0x0d07",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0d07"
+    },
+    {
+      "command": "0x0d87",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0d87"
+    },
+    {
+      "command": "0x0d01",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0d01"
+    },
+    {
+      "command": "0x0d81",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0d81"
+    },
+    {
+      "command": "0x0d88",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0d88"
+    },
+    {
+      "command": "0x0d85",
+      "support": "works",
+      "reply": [2, 62, 48, 0, 0],
+      "evidence": "synthetic: read-only EC temperature reply [count, cpu, gpu]; values are made up for the fixture"
+    },
+    {
+      "command": "0x078c",
+      "support": "works",
+      "reply": [13, 13],
+      "evidence": "synthetic: adapter level; code 0x0d is 230 W in librazer's charger table"
+    },
+    {
+      "command": "0x0712",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0712"
+    },
+    {
+      "command": "0x0792",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0792"
+    },
+    {
+      "command": "0x0303",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0303"
+    },
+    {
+      "command": "0x0383",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0383"
+    },
+    {
+      "command": "0x0f02",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0f02"
+    },
+    {
+      "command": "0x0f82",
+      "support": "works",
+      "evidence": "synthetic: librazer command 0x0f82"
+    },
+    {
+      "command": "0x0300",
+      "support": "works",
+      "evidence": "synthetic: librazer logo power command"
+    },
+    {
+      "command": "0x0380",
+      "support": "works",
+      "evidence": "synthetic: librazer logo power get"
+    },
+    {
+      "command": "0x0302",
+      "support": "works",
+      "evidence": "synthetic: librazer logo mode command"
+    },
+    {
+      "command": "0x0382",
+      "support": "works",
+      "evidence": "synthetic: librazer logo mode get"
+    }
+  ],
+  "faults": []
+}

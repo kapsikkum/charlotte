@@ -1,0 +1,12 @@
+# Charlotte: grant the logged-in seat user access to the hidraw nodes of the
+# supported vendors (Logitech 046d, Razer 1532) without root.
+#
+# The installer or package manager must install this file as
+#   /etc/udev/rules.d/60-charlotte.rules
+# and then reload the rules:
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# The portable tarball and AppImage have no package manager: copy the file
+# there yourself, or run the command printed by `charlotte --install-udev`.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", TAG+="uaccess"
