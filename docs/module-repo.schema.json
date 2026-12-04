@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://charlotte.dev/schema/module-repo/v1.json",
+  "title": "Charlotte module repository index",
+  "description": "Signed index of installable device modules. Fetched by the core, never by a module.",
+  "type": "object",
+  "required": ["schema_version", "repo", "sequence", "generated", "expires", "core", "keys", "modules"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "repo": {
+      "type": "object",
+      "required": ["id", "url"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{2,63}$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "format": "uri" },
+        "description": { "type": "string", "maxLength": 500 }
+      },
+      "additionalProperties": true
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic per repo id. A lower value than the stored one is a rollback attack."
+    },
+    "generated": { "type": "string", "format": "date-time" },
+    "expires": {
+      "type": "string",
+      "format": "date-time",
+      "description": "After this, the client stops auto-updating and warns. Local modules keep working."
+    },
+    "core": {
+      "type": "object",
+      "required": ["abi"],
+      "properties": {
+        "min": { "type": "string", "description": "Minimum core version, semver." },
+        "abi": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "keys": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Signing keys this index is valid under. A client accepts an index if at least one listed key is pinned and every signature verifies.",
+      "items": {
+        "type": "object",
+        "required": ["id", "algorithm", "public_key"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{2,31}$" },
+          "algorithm": { "enum": ["ed25519"] },
+          "public_key": { "type": "string", "contentEncoding": "base64" },
+          "not_before": { "type": "string", "format": "date-time" },
+          "not_after": { "type": "string", "format": "date-time" },
+          "revoked": { "type": "boolean", "default": false }
+        },
+        "additionalProperties": true
+      }
+    },
+    "signatures": {
+      "type": "array",
+      "description": "Detached signatures over the exact bytes of index.json. Threshold is 1 pinned key unless the client is configured stricter.",
+      "items": {
+        "type": "object",
+        "required": ["key_id", "signature"],
+        "properties": {
+          "key_id": { "type": "string" },
+          "signature": { "type": "string", "contentEncoding": "base64" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "modules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/module" }
+    },
+    "revoked": {
+      "type": "array",
+      "description": "Versions the client must not load, even if already installed.",
+      "items": {
+        "type": "object",
+        "required": ["id", "range"],
+        "properties": {
+          "id": { "type": "string" },
+          "range": { "type": "string", "description": "Semver range, e.g. <0.2.1 or =0.1.4." },
+          "reason": { "type": "string", "maxLength": 300 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "module": {
+      "type": "object",
+      "required": ["id", "name", "version", "abi", "os", "arch", "license", "assets", "provenance"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{2,63}$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "version": { "type": "string", "description": "Semver." },
+        "abi": { "type": "integer", "minimum": 1 },
+        "min_core": { "type": "string" },
+        "os": {
+          "type": "array",
+          "items": { "enum": ["windows", "linux", "macos"] },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "arch": {
+          "type": "array",
+          "items": { "enum": ["x86_64", "aarch64"] },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "license": { "type": "string" },
+        "homepage": { "type": "string", "format": "uri" },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Human-readable list for the Modules screen, e.g. dpi, lighting.zones, buttons.remap."
+        },
+        "provenance": {
+          "type": "object",
+          "required": ["cleanroom"],
+          "properties": {
+            "cleanroom": { "type": "boolean" },
+            "record": { "type": "string", "description": "URL or repo path to CLEANROOM.md." },
+            "sources": { "type": "array", "items": { "type": "string" } },
+            "verified_on": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "USB IDs verified on hardware, e.g. 046d:c099."
+            },
+            "unverified": { "type": "array", "items": { "type": "string" } },
+            "vendor_code": { "const": false },
+            "vendor_dll": { "const": false }
+          },
+          "additionalProperties": true
+        },
+        "assets": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["os", "arch", "url", "size", "sha256", "signature"],
+            "properties": {
+              "os": { "enum": ["windows", "linux", "macos"] },
+              "arch": { "enum": ["x86_64", "aarch64"] },
+              "url": { "type": "string", "format": "uri" },
+              "mirrors": { "type": "array", "items": { "type": "string", "format": "uri" } },
+              "size": { "type": "integer", "minimum": 1, "maximum": 134217728 },
+              "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "signature": {
+                "type": "string",
+                "contentEncoding": "base64",
+                "description": "Ed25519 over the exact asset bytes, by the key in signatures[].key_id."
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "deprecated": { "type": "boolean", "default": false },
+        "replaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+              "id": { "type": "string" },
+              "range": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "changelog": { "type": "string", "maxLength": 2000 }
+      },
+      "additionalProperties": true
+    }
+  }
+}

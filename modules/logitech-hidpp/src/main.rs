@@ -1,0 +1,1095 @@
+//! Charlotte module: Logitech HID++ 2.0.
+//!
+//! Implements the v1 module protocol over line-delimited JSON on stdin/stdout.
+//! All hardware access is through `charlotte-hid`; all HID++ framing and feature
+//! semantics are in `charlotte-hidpp`. Diagnostics go to stderr only.
+//!
+//! Settings are emitted only for features that answered during enumeration.
+//! Read-only values (`battery.*`, `device.*`, `buttons.*`) reject `apply` with
+//! `unsupported`; no setting is backed by a placeholder value.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{self, BufRead, Write};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use charlotte_device_core::{
+    ButtonCaps, DeviceInfo, EnumOption, Event, EventKind, Extra, ModuleError, Panel, SettingCaps,
+    SettingKind, Snapshot, Transport, Value, Zone,
+};
+use charlotte_hid::{Filter, Handle};
+use charlotte_hidpp::descriptor::{self, DeviceClass, DeviceDescriptor};
+use charlotte_hidpp::features::battery::BatteryStatus;
+use charlotte_hidpp::features::controls::Control;
+use charlotte_hidpp::features::dpi::DpiRange;
+use charlotte_hidpp::features::firmware;
+use charlotte_hidpp::features::lighting::{LedEffect, LedState, Rgb};
+use charlotte_hidpp::{Device, HidppError};
+use serde_json::{json, Map, Value as JsonValue};
+
+/// Protocol version implemented by this module.
+const PROTOCOL_VERSION: u64 = 1;
+
+/// ABI this module speaks.
+const MODULE_ABI: u64 = 1;
+
+/// Minimum interval between battery polls in `events`, in seconds.
+const BATTERY_POLL_SECONDS: u64 = 5;
+
+/// Logitech USB vendor id.
+const LOGITECH_VID: u16 = 0x046d;
+
+fn main() {
+    let stdin = io::stdin();
+    let mut service = Service::default();
+
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                eprintln!("logitech-hidpp: stdin error: {error}");
+                break;
+            }
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let request: JsonValue = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(error) => {
+                emit(&error_response(ModuleError::Protocol(format!(
+                    "malformed JSON: {error}"
+                ))));
+                continue;
+            }
+        };
+        let Some(object) = request.as_object() else {
+            emit(&error_response(ModuleError::Protocol(
+                "request must be a JSON object".to_owned(),
+            )));
+            continue;
+        };
+
+        let op = object.get("op").and_then(JsonValue::as_str).unwrap_or("");
+        let (response, shutdown) = match op {
+            "hello" => (hello(object), false),
+            "enumerate" => match service.enumerate() {
+                Ok(devices) => (json!({"devices": devices}), false),
+                Err(error) => (error_response(error), false),
+            },
+            "open" => {
+                let id = string_field(object, "id");
+                match id {
+                    Some(id) => match service.open(id) {
+                        Ok(()) => (json!({"ok": true, "id": id}), false),
+                        Err(error) => (error_response(error), false),
+                    },
+                    None => (
+                        error_response(ModuleError::Rejected("open needs an id".to_owned())),
+                        false,
+                    ),
+                }
+            }
+            "read" => {
+                let id = string_field(object, "id");
+                match id {
+                    Some(id) => match service.read(id) {
+                        Ok(snapshot) => (serde_json::to_value(snapshot).unwrap_or(JsonValue::Null), false),
+                        Err(error) => (error_response(error), false),
+                    },
+                    None => (
+                        error_response(ModuleError::Rejected("read needs an id".to_owned())),
+                        false,
+                    ),
+                }
+            }
+            "apply" => (apply(&mut service, object), false),
+            "events" => (events(&mut service, object), false),
+            "shutdown" => (json!({"ok": true}), true),
+            other => (
+                error_response(ModuleError::Protocol(format!("unknown op {other:?}"))),
+                false,
+            ),
+        };
+
+        emit(&response);
+        if shutdown {
+            break;
+        }
+    }
+}
+
+fn emit(value: &JsonValue) {
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    if serde_json::to_writer(&mut out, value).is_err() {
+        return;
+    }
+    let _ = out.write_all(b"\n");
+    let _ = out.flush();
+}
+
+fn string_field<'a>(object: &'a Map<String, JsonValue>, key: &str) -> Option<&'a str> {
+    object.get(key).and_then(JsonValue::as_str)
+}
+
+fn hello(object: &Map<String, JsonValue>) -> JsonValue {
+    if object.get("v").and_then(JsonValue::as_u64) != Some(PROTOCOL_VERSION) {
+        return error_response(ModuleError::Protocol(format!(
+            "unsupported protocol version {:?}",
+            object.get("v")
+        )));
+    }
+    if object.get("abi").and_then(JsonValue::as_u64) != Some(MODULE_ABI) {
+        return error_response(ModuleError::Unsupported(format!(
+            "module requires abi {MODULE_ABI}"
+        )));
+    }
+    json!({
+        "ok": true,
+        "name": "Logitech HID++",
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": ["linux", "windows"],
+        "arch": ["x86_64"],
+        "requires": {"abi": MODULE_ABI},
+    })
+}
+
+fn error_response(error: ModuleError) -> JsonValue {
+    json!({"error": {"code": error.code(), "message": error.message()}})
+}
+
+fn apply(service: &mut Service, object: &Map<String, JsonValue>) -> JsonValue {
+    let Some(id) = string_field(object, "id") else {
+        return error_response(ModuleError::Rejected("apply needs an id".to_owned()));
+    };
+    let Some(key) = string_field(object, "key") else {
+        return error_response(ModuleError::Rejected("apply needs a key".to_owned()));
+    };
+    let Some(raw) = object.get("value") else {
+        return error_response(ModuleError::Rejected("apply needs a value".to_owned()));
+    };
+    let value: Value = match serde_json::from_value(raw.clone()) {
+        Ok(value) => value,
+        Err(error) => {
+            return error_response(ModuleError::Rejected(format!("bad value: {error}")));
+        }
+    };
+
+    match service.apply(id, key, &value) {
+        Ok((actual, state)) => match state {
+            Some(state) => json!({"actual": actual, "state": state}),
+            None => json!({"actual": actual}),
+        },
+        Err(error) => error_response(error),
+    }
+}
+
+fn events(service: &mut Service, object: &Map<String, JsonValue>) -> JsonValue {
+    let Some(id) = string_field(object, "id") else {
+        return error_response(ModuleError::Rejected("events needs an id".to_owned()));
+    };
+    let timeout = object
+        .get("timeout_ms")
+        .and_then(JsonValue::as_u64)
+        .unwrap_or(0)
+        .min(10_000);
+
+    match service.events(id, timeout) {
+        Ok(found) if found.is_empty() => json!({"timeout": true}),
+        Ok(found) => json!({"events": found}),
+        Err(error) => error_response(error),
+    }
+}
+
+#[derive(Debug, Default)]
+struct Service {
+    entries: Vec<Entry>,
+    by_id: HashMap<String, usize>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    info: DeviceInfo,
+    live: Option<Live>,
+}
+
+#[derive(Debug)]
+struct Live {
+    device: Device<Handle>,
+    caps: Caps,
+    last_battery: Option<(Option<u8>, bool)>,
+    last_battery_at: Option<Instant>,
+}
+
+/// What enumeration actually proved about a device.
+#[derive(Debug, Clone, Default)]
+struct Caps {
+    name: Option<String>,
+    firmware: Option<String>,
+    battery: bool,
+    dpi: Option<DpiRange>,
+    rates: Option<Vec<u16>>,
+    led: Option<LedState>,
+    legacy_led: bool,
+    controls: Option<Vec<Control>>,
+}
+
+#[derive(Debug, Clone)]
+struct Discovered {
+    pid: u16,
+    serial: Option<String>,
+    product: Option<String>,
+    paths: Vec<String>,
+}
+
+impl Service {
+    fn enumerate(&mut self) -> Result<Vec<DeviceInfo>, ModuleError> {
+        let discovered = discover();
+        let mut entries: Vec<Entry> = Vec::new();
+        let mut ids: HashMap<String, u32> = HashMap::new();
+
+        for item in discovered {
+            let mut device = match open_device(&item) {
+                Ok(device) => device,
+                Err(HidppError::PermissionDenied) => {
+                    eprintln!(
+                        "logitech-hidpp: permission denied for {:04x} on {:?}",
+                        item.pid, item.paths
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "logitech-hidpp: {:04x} did not answer ({error}) on {:?}",
+                        item.pid, item.paths
+                    );
+                    continue;
+                }
+            };
+
+            let index = device.index();
+            let table = descriptor::descriptor(item.pid);
+            let initial_battery = device.battery().ok();
+            let caps = probe(&mut device, table, initial_battery);
+            let class = class_for(table, &caps);
+            let id = unique_id(&item, &mut ids);
+            let info = build_info(&item, &caps, table, class, index, id);
+            let last_battery = initial_battery.map(|battery| (battery.level, battery.charging));
+            entries.push(Entry {
+                info,
+                live: Some(Live {
+                    device,
+                    caps,
+                    last_battery,
+                    last_battery_at: Some(Instant::now()),
+                }),
+            });
+        }
+
+        self.by_id = entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.info.id.clone(), position))
+            .collect();
+        self.entries = entries;
+        Ok(self
+            .entries
+            .iter()
+            .map(|entry| entry.info.clone())
+            .collect())
+    }
+
+    fn open(&mut self, id: &str) -> Result<(), ModuleError> {
+        if self.by_id.contains_key(id) {
+            Ok(())
+        } else {
+            Err(ModuleError::Disconnected(format!("unknown device {id:?}")))
+        }
+    }
+
+    fn read(&mut self, id: &str) -> Result<Snapshot, ModuleError> {
+        let position = self
+            .by_id
+            .get(id)
+            .copied()
+            .ok_or_else(|| ModuleError::Disconnected(format!("unknown device {id:?}")))?;
+        read_entry(&mut self.entries[position])
+    }
+
+    fn apply(
+        &mut self,
+        id: &str,
+        key: &str,
+        value: &Value,
+    ) -> Result<(Value, Option<BTreeMap<String, Value>>), ModuleError> {
+        let position = self
+            .by_id
+            .get(id)
+            .copied()
+            .ok_or_else(|| ModuleError::Disconnected(format!("unknown device {id:?}")))?;
+        let entry = &mut self.entries[position];
+        let actual = apply_entry(entry, key, value)?;
+        let state = read_entry(entry).ok().map(|snapshot| snapshot.state);
+        Ok((actual, state))
+    }
+
+    fn events(&mut self, id: &str, timeout_ms: u64) -> Result<Vec<Event>, ModuleError> {
+        let position = self
+            .by_id
+            .get(id)
+            .copied()
+            .ok_or_else(|| ModuleError::Disconnected(format!("unknown device {id:?}")))?;
+        let entry = &mut self.entries[position];
+        let device_id = entry.info.id.clone();
+
+        let mut found = None;
+        if let Some(live) = entry.live.as_mut() {
+            let now = Instant::now();
+            let due = live
+                .last_battery_at
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(BATTERY_POLL_SECONDS));
+            if live.caps.battery && due {
+                if let Ok(battery) = live.device.battery() {
+                    let current = (battery.level, battery.charging);
+                    let changed = live.last_battery.is_some() && live.last_battery != Some(current);
+                    live.last_battery = Some(current);
+                    live.last_battery_at = Some(now);
+                    if changed {
+                        let mut data = Map::new();
+                        if let Some(percent) = battery.level {
+                            data.insert("percent".to_owned(), json!(percent));
+                        }
+                        data.insert("charging".to_owned(), json!(battery.charging));
+                        found = Some(Event {
+                            device: device_id,
+                            kind: EventKind::Battery,
+                            data: Value::Other(JsonValue::Object(data)),
+                            extra: Extra::new(),
+                        });
+                    }
+                } else {
+                    live.last_battery_at = Some(now);
+                }
+            }
+        }
+
+        if let Some(event) = found {
+            return Ok(vec![event]);
+        }
+        if timeout_ms > 0 {
+            thread::sleep(Duration::from_millis(timeout_ms));
+        }
+        Ok(Vec::new())
+    }
+}
+
+fn discover() -> Vec<Discovered> {
+    let nodes = match charlotte_hid::enumerate(&Filter {
+        vid: Some(LOGITECH_VID),
+        ..Filter::default()
+    }) {
+        Ok(nodes) => nodes,
+        Err(error) => {
+            eprintln!("logitech-hidpp: HID enumeration failed: {error}");
+            return Vec::new();
+        }
+    };
+
+    let mut devices: Vec<Discovered> = Vec::new();
+    for node in nodes {
+        let page = node.usage_page.unwrap_or(0);
+        if page != 0xff00 && page != 0xff43 {
+            continue;
+        }
+
+        let existing = devices.iter().position(|device| {
+            device.pid == node.pid
+                && match (&device.serial, &node.serial) {
+                    (Some(left), Some(right)) => left == right,
+                    (None, None) => device.product == node.product,
+                    _ => false,
+                }
+        });
+
+        match existing {
+            Some(position) => {
+                if !devices[position].paths.contains(&node.path) {
+                    devices[position].paths.push(node.path);
+                }
+            }
+            None => devices.push(Discovered {
+                pid: node.pid,
+                serial: node.serial,
+                product: node.product,
+                paths: vec![node.path],
+            }),
+        }
+    }
+    devices
+}
+
+fn open_device(item: &Discovered) -> Result<Device<Handle>, HidppError> {
+    let mut last = HidppError::NoReply;
+    for path in &item.paths {
+        match charlotte_hid::open(path) {
+            Ok(handle) => match Device::new(handle) {
+                Ok(device) => return Ok(device),
+                Err(HidppError::PermissionDenied) => return Err(HidppError::PermissionDenied),
+                Err(error) => last = error,
+            },
+            Err(error) => {
+                let mapped = HidppError::from(error);
+                if mapped == HidppError::PermissionDenied || last != HidppError::PermissionDenied {
+                    last = mapped;
+                }
+            }
+        }
+    }
+    Err(last)
+}
+
+fn probe(
+    device: &mut Device<Handle>,
+    table: Option<&DeviceDescriptor>,
+    initial_battery: Option<BatteryStatus>,
+) -> Caps {
+    let name = device.name().ok();
+    let firmware = device.firmware().ok().map(|entities| firmware::display(&entities));
+
+    let dpi_state = device.dpi().ok();
+    let dpi = dpi_state
+        .and_then(|state| state.range)
+        .or_else(|| table.and_then(|entry| entry.dpi));
+
+    let current_rate = device.report_rate().ok();
+    let rates = current_rate.map(|current| {
+        let mut list = device.report_rates().unwrap_or_default();
+        if list.is_empty() {
+            list = table
+                .map(|entry| entry.report_rates.to_vec())
+                .unwrap_or_default();
+        }
+        list.push(current);
+        list.retain(|rate| *rate > 0);
+        list.sort_unstable_by(|left, right| right.cmp(left));
+        list.dedup();
+        list
+    });
+
+    let led = device.led_effects().ok();
+    let legacy_led = led.is_none() && device.legacy_led().ok().is_some();
+    let controls = device.controls().ok();
+
+    Caps {
+        name,
+        firmware,
+        battery: initial_battery.is_some(),
+        dpi,
+        rates,
+        led,
+        legacy_led,
+        controls,
+    }
+}
+
+fn class_for(table: Option<&DeviceDescriptor>, caps: &Caps) -> DeviceClass {
+    if let Some(table) = table {
+        return table.class;
+    }
+    if caps.dpi.is_some() {
+        DeviceClass::Mouse
+    } else if caps.controls.is_some() && caps.rates.is_some() {
+        DeviceClass::Keyboard
+    } else if caps.led.is_some() {
+        DeviceClass::Headset
+    } else {
+        DeviceClass::Mouse
+    }
+}
+
+fn unique_id(item: &Discovered, seen: &mut HashMap<String, u32>) -> String {
+    let key = item
+        .serial
+        .as_deref()
+        .map(slug)
+        .filter(|key| !key.is_empty())
+        .or_else(|| item.product.as_deref().map(slug).filter(|key| !key.is_empty()))
+        .unwrap_or_else(|| "device".to_owned());
+    let base = format!("{:04x}-{key}", item.pid);
+    let count = seen.entry(base.clone()).or_insert(0);
+    *count += 1;
+    if *count == 1 {
+        base
+    } else {
+        format!("{base}-{count}")
+    }
+}
+
+fn slug(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_ascii_alphanumeric() {
+            out.push(character.to_ascii_lowercase());
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_owned()
+}
+
+fn build_info(
+    item: &Discovered,
+    caps: &Caps,
+    table: Option<&DeviceDescriptor>,
+    class: DeviceClass,
+    index: u8,
+    id: String,
+) -> DeviceInfo {
+    let model = caps
+        .name
+        .clone()
+        .or_else(|| table.map(|entry| entry.name.to_owned()))
+        .or_else(|| item.product.clone())
+        .unwrap_or_else(|| "Logitech device".to_owned());
+    let wireframe = table
+        .map(|entry| entry.wireframe.to_owned())
+        .unwrap_or_else(|| class.generic_wireframe().to_owned());
+    let transport = if index == 0xff {
+        Transport::Receiver { slot: 0xff }
+    } else {
+        Transport::Usb
+    };
+    let settings = build_settings(caps);
+    let panels = build_panels(&settings);
+
+    DeviceInfo {
+        id,
+        vendor: "Logitech".to_owned(),
+        model,
+        pid: item.pid,
+        unit_id: item.serial.clone(),
+        transport,
+        wireframe: Some(wireframe),
+        panels,
+        settings,
+        extra: Extra::new(),
+    }
+}
+
+fn readout(label: &str, unit: Option<&str>) -> SettingCaps {
+    let mut caps = SettingCaps::new(SettingKind::Readout, label);
+    caps.unit = unit.map(str::to_owned);
+    caps
+}
+
+fn build_settings(caps: &Caps) -> BTreeMap<String, SettingCaps> {
+    let mut settings = BTreeMap::new();
+
+    if caps.battery {
+        settings.insert("battery.level".to_owned(), readout("Battery", Some("%")));
+        settings.insert("battery.charging".to_owned(), readout("Charging", None));
+    }
+    if caps.name.is_some() {
+        settings.insert("device.name".to_owned(), readout("Device name", None));
+    }
+    if caps.firmware.is_some() {
+        settings.insert("device.firmware".to_owned(), readout("Firmware", None));
+    }
+    if let Some(range) = caps.dpi {
+        let mut dpi = SettingCaps::new(SettingKind::Slider, "DPI");
+        dpi.min = Some(f64::from(range.min));
+        dpi.max = Some(f64::from(range.max));
+        dpi.step = Some(f64::from(range.step.max(1)));
+        dpi.unit = Some("dpi".to_owned());
+        settings.insert("pointer.dpi".to_owned(), dpi);
+    }
+    if let Some(rates) = &caps.rates {
+        let mut rate = SettingCaps::new(SettingKind::Enum, "Report rate");
+        rate.options = rates
+            .iter()
+            .map(|hz| EnumOption {
+                value: Value::Int(i64::from(*hz)),
+                label: format!("{hz} Hz"),
+                extra: Extra::new(),
+            })
+            .collect();
+        settings.insert("pointer.report_rate".to_owned(), rate);
+    }
+    if let Some(led) = &caps.led {
+        let mut effect = SettingCaps::new(SettingKind::Zones, "Lighting effect");
+        effect.zones = led
+            .zones
+            .iter()
+            .map(|state| Zone {
+                id: state.zone.id(),
+                label: state.zone.label(),
+                extra: Extra::new(),
+            })
+            .collect();
+        settings.insert("lighting.effect".to_owned(), effect);
+    } else if caps.legacy_led {
+        let mut brightness = SettingCaps::new(SettingKind::Slider, "Brightness");
+        brightness.min = Some(0.0);
+        brightness.max = Some(100.0);
+        brightness.step = Some(100.0);
+        brightness.unit = Some("%".to_owned());
+        settings.insert("lighting.brightness".to_owned(), brightness);
+    }
+    if let Some(controls) = &caps.controls {
+        settings.insert("buttons.count".to_owned(), readout("Buttons", None));
+        let mut map = SettingCaps::new(SettingKind::Buttons, "Button actions");
+        map.buttons = controls
+            .iter()
+            .map(|control| ButtonCaps {
+                id: format!("c{}", control.index),
+                label: format!("0x{:04x} -> 0x{:04x}", control.control_id, control.task_id),
+                extra: Extra::new(),
+            })
+            .collect();
+        settings.insert("buttons.map".to_owned(), map);
+    }
+    settings
+}
+
+fn build_panels(settings: &BTreeMap<String, SettingCaps>) -> Vec<Panel> {
+    let mut panels = Vec::new();
+    let mut order = 0;
+
+    let lighting: Vec<String> = ["lighting.effect", "lighting.brightness"]
+        .into_iter()
+        .filter(|key| settings.contains_key(*key))
+        .map(str::to_owned)
+        .collect();
+    push_panel(&mut panels, &mut order, "lighting", "Lighting", lighting);
+
+    let performance: Vec<String> = ["pointer.dpi", "pointer.report_rate"]
+        .into_iter()
+        .filter(|key| settings.contains_key(*key))
+        .map(str::to_owned)
+        .collect();
+    push_panel(&mut panels, &mut order, "performance", "Performance", performance);
+
+    let buttons: Vec<String> = ["buttons.count", "buttons.map"]
+        .into_iter()
+        .filter(|key| settings.contains_key(*key))
+        .map(str::to_owned)
+        .collect();
+    push_panel(&mut panels, &mut order, "buttons", "Buttons", buttons);
+
+    let device: Vec<String> = [
+        "battery.level",
+        "battery.charging",
+        "device.name",
+        "device.firmware",
+    ]
+    .into_iter()
+    .filter(|key| settings.contains_key(*key))
+    .map(str::to_owned)
+    .collect();
+    push_panel(&mut panels, &mut order, "device", "Device", device);
+
+    panels
+}
+
+fn push_panel(
+    panels: &mut Vec<Panel>,
+    order: &mut i32,
+    id: &str,
+    label: &str,
+    settings: Vec<String>,
+) {
+    if settings.is_empty() {
+        return;
+    }
+    panels.push(Panel {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        order: *order,
+        icon: None,
+        settings,
+        extra: Extra::new(),
+    });
+    *order += 1;
+}
+
+fn read_entry(entry: &mut Entry) -> Result<Snapshot, ModuleError> {
+    let caps = entry
+        .live
+        .as_ref()
+        .ok_or_else(|| ModuleError::Disconnected("device is not open".to_owned()))?
+        .caps
+        .clone();
+    let live = entry
+        .live
+        .as_mut()
+        .ok_or_else(|| ModuleError::Disconnected("device is not open".to_owned()))?;
+
+    let mut state: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(name) = &caps.name {
+        state.insert("device.name".to_owned(), Value::from(name.as_str()));
+    }
+    if let Some(firmware) = &caps.firmware {
+        state.insert("device.firmware".to_owned(), Value::from(firmware.as_str()));
+    }
+
+    let battery = if caps.battery {
+        live.device.battery().ok()
+    } else {
+        None
+    };
+    if let Some(battery) = battery {
+        if let Some(level) = battery.level {
+            state.insert("battery.level".to_owned(), Value::Int(i64::from(level)));
+        }
+        state.insert("battery.charging".to_owned(), Value::Bool(battery.charging));
+    }
+
+    if caps.dpi.is_some() {
+        if let Ok(dpi) = live.device.dpi() {
+            state.insert("pointer.dpi".to_owned(), Value::Int(i64::from(dpi.current)));
+        }
+    }
+    if caps.rates.is_some() {
+        if let Ok(rate) = live.device.report_rate() {
+            state.insert("pointer.report_rate".to_owned(), Value::Int(i64::from(rate)));
+        }
+    }
+
+    if caps.led.is_some() {
+        if let Ok(led) = live.device.led_effects() {
+            state.insert("lighting.effect".to_owned(), Value::Other(led_json(&led)));
+        }
+    } else if caps.legacy_led {
+        if let Ok(on) = live.device.legacy_led() {
+            state.insert(
+                "lighting.brightness".to_owned(),
+                Value::Int(if on { 100 } else { 0 }),
+            );
+        }
+    }
+
+    if let Some(declared) = &caps.controls {
+        let controls = live.device.controls().unwrap_or_else(|_| declared.clone());
+        state.insert(
+            "buttons.count".to_owned(),
+            Value::Int(controls.len() as i64),
+        );
+        state.insert(
+            "buttons.map".to_owned(),
+            Value::Other(controls_json(&controls)),
+        );
+    }
+
+    if let Some(battery) = battery {
+        live.last_battery = Some((battery.level, battery.charging));
+        live.last_battery_at = Some(Instant::now());
+    }
+
+    Ok(Snapshot {
+        state,
+        sensors: Vec::new(),
+        extra: Extra::new(),
+    })
+}
+
+fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, ModuleError> {
+    if !entry.info.settings.contains_key(key) {
+        return Err(ModuleError::Unsupported(format!("unknown setting {key:?}")));
+    }
+    if key.starts_with("battery.") || key.starts_with("device.") || key.starts_with("buttons.") {
+        return Err(ModuleError::Unsupported(format!("{key} is read-only")));
+    }
+
+    let caps = entry
+        .live
+        .as_ref()
+        .ok_or_else(|| ModuleError::Disconnected("device is not open".to_owned()))?
+        .caps
+        .clone();
+    let live = entry
+        .live
+        .as_mut()
+        .ok_or_else(|| ModuleError::Disconnected("device is not open".to_owned()))?;
+
+    match key {
+        "pointer.dpi" => {
+            let requested = value
+                .as_i64()
+                .ok_or_else(|| ModuleError::Rejected("dpi must be a number".to_owned()))?;
+            if requested < 0 {
+                return Err(ModuleError::Rejected("dpi must be positive".to_owned()));
+            }
+            let range = caps
+                .dpi
+                .ok_or_else(|| ModuleError::Unsupported("dpi is not supported".to_owned()))?;
+            let wanted = range.quantise(requested.min(i64::from(u16::MAX)) as u16);
+            let actual = live
+                .device
+                .set_dpi(wanted)
+                .map_err(|error| apply_error(error, "set dpi"))?;
+            Ok(Value::Int(i64::from(actual)))
+        }
+        "pointer.report_rate" => {
+            let requested = value
+                .as_i64()
+                .ok_or_else(|| ModuleError::Rejected("report rate must be a number".to_owned()))?;
+            if requested <= 0 {
+                return Err(ModuleError::Rejected(
+                    "report rate must be positive".to_owned(),
+                ));
+            }
+            let rates = caps
+                .rates
+                .as_ref()
+                .ok_or_else(|| ModuleError::Unsupported("report rate is not supported".to_owned()))?;
+            let wanted = rates
+                .iter()
+                .copied()
+                .min_by_key(|hz| (i64::from(*hz) - requested).unsigned_abs())
+                .ok_or_else(|| ModuleError::Unsupported("no report rates".to_owned()))?;
+            let actual = live
+                .device
+                .set_report_rate(wanted)
+                .map_err(|error| apply_error(error, "set report rate"))?;
+            Ok(Value::Int(i64::from(actual)))
+        }
+        "lighting.brightness" => {
+            let requested = value
+                .as_i64()
+                .ok_or_else(|| ModuleError::Rejected("brightness must be a number".to_owned()))?;
+            if !(0..=100).contains(&requested) {
+                return Err(ModuleError::Rejected(
+                    "brightness must be 0..=100".to_owned(),
+                ));
+            }
+            let actual = live
+                .device
+                .set_legacy_led(requested > 0)
+                .map_err(|error| apply_error(error, "set brightness"))?;
+            Ok(Value::Int(if actual { 100 } else { 0 }))
+        }
+        "lighting.effect" => {
+            let led = caps
+                .led
+                .as_ref()
+                .ok_or_else(|| ModuleError::Unsupported("lighting effects are not supported".to_owned()))?;
+            let raw = serde_json::to_value(value).unwrap_or(JsonValue::Null);
+            let object = raw
+                .as_object()
+                .ok_or_else(|| ModuleError::Rejected("effect value must be an object".to_owned()))?;
+            for (zone_id, zone_value) in object {
+                let zone = led
+                    .zones
+                    .iter()
+                    .find(|state| state.zone.id() == *zone_id)
+                    .ok_or_else(|| ModuleError::Rejected(format!("unknown zone {zone_id:?}")))?;
+                let effect = parse_effect(zone_value)?;
+                live.device
+                    .set_led_effect(zone.zone.index, &effect)
+                    .map_err(|error| apply_error(error, "set lighting effect"))?;
+            }
+            let state = live
+                .device
+                .led_effects()
+                .map_err(|error| apply_error(error, "read lighting effect"))?;
+            Ok(Value::Other(led_json(&state)))
+        }
+        other => Err(ModuleError::Unsupported(format!(
+            "setting {other:?} is not writable"
+        ))),
+    }
+}
+
+fn apply_error(error: HidppError, action: &str) -> ModuleError {
+    match error {
+        HidppError::Unsupported => {
+            ModuleError::Unsupported(format!("device does not support {action}"))
+        }
+        HidppError::PermissionDenied => {
+            ModuleError::Busy("permission denied opening the device".to_owned())
+        }
+        HidppError::NoReply | HidppError::Io(_) => {
+            ModuleError::Busy(format!("device did not answer while trying to {action}"))
+        }
+        HidppError::Error(code) => {
+            ModuleError::Rejected(format!("device rejected {action} with error {code:#04x}"))
+        }
+        HidppError::Short => {
+            ModuleError::Rejected(format!("device sent a malformed reply for {action}"))
+        }
+    }
+}
+
+fn parse_effect(value: &JsonValue) -> Result<LedEffect, ModuleError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ModuleError::Rejected("effect must be an object".to_owned()))?;
+    let kind = object
+        .get("effect")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| ModuleError::Rejected("effect needs an effect name".to_owned()))?;
+
+    let color = match object.get("color").and_then(JsonValue::as_str) {
+        Some(text) => Some(
+            Rgb::parse(text)
+                .ok_or_else(|| ModuleError::Rejected(format!("bad colour {text:?}")))?,
+        ),
+        None => None,
+    };
+    let intensity = object
+        .get("intensity")
+        .and_then(JsonValue::as_i64)
+        .unwrap_or(100)
+        .clamp(0, 100) as u8;
+    let period = object
+        .get("period")
+        .and_then(JsonValue::as_i64)
+        .unwrap_or(3000)
+        .clamp(0, i64::from(u16::MAX)) as u16;
+
+    match kind {
+        "off" => Ok(LedEffect::off()),
+        "fixed" => {
+            let color = color
+                .ok_or_else(|| ModuleError::Rejected("fixed needs a colour".to_owned()))?;
+            Ok(LedEffect::fixed(color))
+        }
+        "breathing" => {
+            let color = color
+                .ok_or_else(|| ModuleError::Rejected("breathing needs a colour".to_owned()))?;
+            Ok(LedEffect::breathing(color, intensity, period))
+        }
+        "cycle" => Ok(LedEffect::cycle(intensity, period)),
+        other => Err(ModuleError::Rejected(format!(
+            "unsupported effect {other:?}"
+        ))),
+    }
+}
+
+fn led_json(state: &LedState) -> JsonValue {
+    let mut object = Map::new();
+    for state in &state.zones {
+        object.insert(state.zone.id(), effect_json(&state.effect));
+    }
+    JsonValue::Object(object)
+}
+
+fn effect_json(effect: &LedEffect) -> JsonValue {
+    json!({
+        "effect": effect.name(),
+        "color": effect.color.map(Rgb::to_hex),
+        "intensity": effect.intensity,
+        "period": effect.period,
+        "mode": effect.mode,
+    })
+}
+
+fn controls_json(controls: &[Control]) -> JsonValue {
+    JsonValue::Array(
+        controls
+            .iter()
+            .map(|control| {
+                json!({
+                    "id": format!("c{}", control.index),
+                    "index": control.index,
+                    "control": control.control_id,
+                    "task": control.task_id,
+                    "flags": control.flags,
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slug_is_lowercase_and_dash_separated() {
+        assert_eq!(slug("207334724E46"), "207334724e46");
+        assert_eq!(slug("G502 X Plus"), "g502-x-plus");
+        assert_eq!(slug("---"), "");
+    }
+
+    #[test]
+    fn fixed_effect_requires_a_colour_and_parses() {
+        assert!(parse_effect(&json!({"effect": "fixed"})).is_err());
+        let effect = parse_effect(&json!({"effect": "fixed", "color": "#00FF00"})).unwrap();
+        assert_eq!(effect, LedEffect::fixed(Rgb { r: 0, g: 255, b: 0 }));
+    }
+
+    #[test]
+    fn breathing_and_cycle_effects_parse() {
+        let breathing = parse_effect(&json!({
+            "effect": "breathing",
+            "color": "#102030",
+            "intensity": 40,
+            "period": 2500
+        }))
+        .unwrap();
+        assert_eq!(breathing.period, 2500);
+        assert_eq!(breathing.intensity, 40);
+
+        let cycle = parse_effect(&json!({"effect": "cycle", "intensity": 70, "period": 1000})).unwrap();
+        assert_eq!(cycle.period, 1000);
+        assert!(cycle.color.is_none());
+    }
+
+    #[test]
+    fn off_effect_needs_nothing_else() {
+        assert_eq!(parse_effect(&json!({"effect": "off"})).unwrap(), LedEffect::off());
+    }
+
+    #[test]
+    fn unknown_effect_is_rejected() {
+        assert!(parse_effect(&json!({"effect": "sparkle"})).is_err());
+    }
+
+    #[test]
+    fn led_state_serialises_zone_ids() {
+        let zone = charlotte_hidpp::features::lighting::LedZone {
+            index: 0,
+            location: 2,
+            effect_count: 2,
+            persistency: 0,
+        };
+        let state = LedState {
+            zones: vec![charlotte_hidpp::features::lighting::LedZoneState {
+                zone,
+                effect: LedEffect::fixed(Rgb { r: 1, g: 2, b: 3 }),
+            }],
+        };
+        let value = led_json(&state);
+        assert_eq!(value["logo"]["effect"], "fixed");
+        assert_eq!(value["logo"]["color"], "#010203");
+    }
+
+    #[test]
+    fn read_only_keys_are_rejected_by_apply() {
+        let mut info = DeviceInfo {
+            id: "d".to_owned(),
+            vendor: "Logitech".to_owned(),
+            model: "M".to_owned(),
+            pid: 1,
+            unit_id: None,
+            transport: Transport::Usb,
+            wireframe: None,
+            panels: Vec::new(),
+            settings: BTreeMap::new(),
+            extra: Extra::new(),
+        };
+        info.settings.insert(
+            "device.firmware".to_owned(),
+            readout("Firmware", None),
+        );
+        let mut entry = Entry { info, live: None };
+        assert!(matches!(
+            apply_entry(&mut entry, "device.firmware", &Value::from("x")),
+            Err(ModuleError::Unsupported(_))
+        ));
+    }
+}
