@@ -76,7 +76,7 @@
             };
 
             cargoLock.lockFile = ./Cargo.lock;
-            cargoBuildFlags = [ "-p" "charlotte-app" ];
+            cargoBuildFlags = [ "-p" "charlotte-app" "-p" "logitech-hidpp" "-p" "razer-laptop" ];
 
             nativeBuildInputs = with pkgs; [ pkg-config makeWrapper ];
 
@@ -103,6 +103,9 @@
                 case "$(basename "$d")" in mock) continue ;; esac
                 cp -r "$d" $out/lib/charlotte/modules/
               done
+              install -Dm755 $out/bin/logitech-hidpp $out/lib/charlotte/modules/logitech-hidpp/bin/logitech-hidpp
+              install -Dm755 $out/bin/razer-laptop $out/lib/charlotte/modules/razer-laptop/bin/razer-laptop
+              rm -f $out/bin/logitech-hidpp $out/bin/razer-laptop
               install -Dm644 packaging/linux/charlotte.desktop \
                 $out/share/applications/charlotte.desktop
               install -Dm644 design/logo.svg \

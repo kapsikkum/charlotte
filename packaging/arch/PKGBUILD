@@ -24,7 +24,9 @@ sha256sums=()
 
 build() {
   cd "$startdir"
-  cargo build --release --locked -p charlotte-app
+  cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-laptop
+  install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
+  install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
 }
 
 package() {
