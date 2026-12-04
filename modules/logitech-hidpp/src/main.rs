@@ -235,6 +235,7 @@ struct Caps {
     battery: bool,
     dpi: Option<DpiRange>,
     rates: Option<Vec<u16>>,
+    rate_settable: bool,
     led: Option<LedState>,
     legacy_led: bool,
     controls: Option<Vec<Control>>,
@@ -265,10 +266,15 @@ impl Service {
                     continue;
                 }
                 Err(error) => {
-                    eprintln!(
-                        "logitech-hidpp: {:04x} did not answer ({error}) on {:?}",
-                        item.pid, item.paths
-                    );
+                    // A nearby USB product (e.g. an audio interface) can share a
+                    // vendor id without speaking HID++; only surface this when
+                    // the operator asked for diagnostics.
+                    if std::env::var_os("CHARLOTTE_DEBUG").is_some() {
+                        eprintln!(
+                            "logitech-hidpp: {:04x} did not answer ({error}) on {:?}",
+                            item.pid, item.paths
+                        );
+                    }
                     continue;
                 }
             };
@@ -306,6 +312,10 @@ impl Service {
     }
 
     fn open(&mut self, id: &str) -> Result<(), ModuleError> {
+        // One-shot CLI calls open before enumerate; discover lazily.
+        if !self.by_id.contains_key(id) {
+            self.enumerate()?;
+        }
         if self.by_id.contains_key(id) {
             Ok(())
         } else {
@@ -470,6 +480,7 @@ fn probe(
         .and_then(|state| state.range)
         .or_else(|| table.and_then(|entry| entry.dpi));
 
+    let rate_settable = device.feature(0x1814).is_some();
     let current_rate = device.report_rate().ok();
     let rates = current_rate.map(|current| {
         let mut list = device.report_rates().unwrap_or_default();
@@ -495,6 +506,7 @@ fn probe(
         battery: initial_battery.is_some(),
         dpi,
         rates,
+        rate_settable,
         led,
         legacy_led,
         controls,
@@ -618,16 +630,23 @@ fn build_settings(caps: &Caps) -> BTreeMap<String, SettingCaps> {
         settings.insert("pointer.dpi".to_owned(), dpi);
     }
     if let Some(rates) = &caps.rates {
-        let mut rate = SettingCaps::new(SettingKind::Enum, "Report rate");
-        rate.options = rates
-            .iter()
-            .map(|hz| EnumOption {
-                value: Value::Int(i64::from(*hz)),
-                label: format!("{hz} Hz"),
-                extra: Extra::new(),
-            })
-            .collect();
-        settings.insert("pointer.report_rate".to_owned(), rate);
+        if caps.rate_settable {
+            let mut rate = SettingCaps::new(SettingKind::Enum, "Report rate");
+            rate.options = rates
+                .iter()
+                .map(|hz| EnumOption {
+                    value: Value::Int(i64::from(*hz)),
+                    label: format!("{hz} Hz"),
+                    extra: Extra::new(),
+                })
+                .collect();
+            settings.insert("pointer.report_rate".to_owned(), rate);
+        } else {
+            settings.insert(
+                "pointer.report_rate".to_owned(),
+                readout("Report rate", None),
+            );
+        }
     }
     if let Some(led) = &caps.led {
         let mut effect = SettingCaps::new(SettingKind::Zones, "Lighting effect");

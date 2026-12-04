@@ -145,7 +145,7 @@ fn dpi_quantises_to_the_probed_range() {
 fn protocol_error_codes_are_preserved() {
     let fake = Fake::new(vec![(
         request(0, 0, 0, 1, &[0x22, 0x01]),
-        reply(0, 0xff, 0, 1, &[0x00, 0x00, 0x03]),
+        reply(0, 0xff, 0, 1, &[0x00, 0x03, 0x00]),
     )]);
     let mut device = Device::at(fake, 0x00);
     assert_eq!(

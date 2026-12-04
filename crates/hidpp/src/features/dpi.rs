@@ -145,8 +145,18 @@ pub fn set<T: HidppTransport>(device: &mut Device<T>, dpi: u16) -> Result<u16, H
         Err(_) => dpi,
     };
     device.call(FEATURE_ID, 0x03, &encode_set(0, clamped))?;
-    let reply = device.call(FEATURE_ID, 0x02, &[0x00])?;
-    parse_dpi(&reply).map(|(current, _)| current)
+    let mut current = clamped;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let reply = device.call(FEATURE_ID, 0x02, &[0x00])?;
+        current = parse_dpi(&reply)?.0;
+        if current == clamped {
+            break;
+        }
+    }
+    Ok(current)
 }
 
 #[cfg(test)]

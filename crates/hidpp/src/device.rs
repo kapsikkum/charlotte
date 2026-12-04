@@ -163,7 +163,9 @@ impl<T: HidppTransport> Device<T> {
             return Err(HidppError::NoReply);
         }
         if reply.feature_index() == FEATURE_INDEX_ERROR {
-            let code = reply.params().get(2).copied().ok_or(HidppError::Short)?;
+            // 2.0 error frame: [report, device, 0xff, feature, fn|swid, code].
+            // `params()` starts at the fn|swid byte, so the code is index 1.
+            let code = reply.params().get(1).copied().ok_or(HidppError::Short)?;
             return Err(HidppError::from_protocol_byte(code));
         }
         if reply.feature_index() != feature_index {

@@ -25,18 +25,16 @@ pub mod mode {
     pub const OFF: u8 = 0x00;
     /// Constant colour.
     pub const FIXED: u8 = 0x01;
+    /// Breathing.
+    pub const BREATHING: u8 = 0x02;
     /// Colour cycling.
     pub const CYCLE: u8 = 0x03;
     /// Colour wave.
     pub const WAVE: u8 = 0x04;
     /// Starlight (two colours).
     pub const STARLIGHT: u8 = 0x05;
-    /// Breathing.
-    pub const BREATHING: u8 = 0x0a;
-    /// Ripple.
-    pub const RIPPLE: u8 = 0x0b;
     /// Custom animation.
-    pub const CUSTOM: u8 = 0x0c;
+    pub const CUSTOM: u8 = 0x0a;
 }
 
 /// One RGB colour.

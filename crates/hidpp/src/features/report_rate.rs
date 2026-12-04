@@ -9,8 +9,20 @@
 use crate::device::Device;
 use crate::{HidppError, HidppTransport};
 
-/// Feature id.
+/// Legacy feature id.
 pub const FEATURE_ID: u16 = 0x1814;
+
+/// Newer devices expose the same get/set functions under `0x8060`.
+pub const FEATURE_ID_8060: u16 = 0x8060;
+
+fn active_feature<T: HidppTransport>(device: &mut Device<T>) -> Result<u16, HidppError> {
+    for id in [FEATURE_ID, FEATURE_ID_8060] {
+        if device.feature(id).is_some() {
+            return Ok(id);
+        }
+    }
+    Err(HidppError::Unsupported)
+}
 
 /// The rate codes this crate exposes and their frequencies in Hz.
 pub const RATE_CODES: [(u8, u16); 4] = [(1, 1000), (2, 500), (4, 250), (8, 125)];
@@ -48,7 +60,8 @@ pub fn nearest_rate(hz: u16) -> u16 {
 
 /// Read the current report rate in Hz.
 pub fn get<T: HidppTransport>(device: &mut Device<T>) -> Result<u16, HidppError> {
-    let reply = device.call(FEATURE_ID, 0x01, &[])?;
+    let id = active_feature(device)?;
+    let reply = device.call(id, 0x01, &[])?;
     rate_for_code(*reply.first().ok_or(HidppError::Short)?).ok_or(HidppError::Short)
 }
 
@@ -57,7 +70,11 @@ pub fn get<T: HidppTransport>(device: &mut Device<T>) -> Result<u16, HidppError>
 /// A device that does not answer function 0 is not an error here: the caller
 /// falls back to its descriptor table. An empty list is therefore `Ok(vec![])`.
 pub fn options<T: HidppTransport>(device: &mut Device<T>) -> Result<Vec<u16>, HidppError> {
-    let reply = match device.call(FEATURE_ID, 0x00, &[]) {
+    let id = active_feature(device)?;
+    if id == FEATURE_ID_8060 {
+        return Ok(RATE_CODES.iter().map(|(_, rate)| *rate).collect());
+    }
+    let reply = match device.call(id, 0x00, &[]) {
         Ok(reply) => reply,
         Err(HidppError::Unsupported) => return Ok(Vec::new()),
         Err(HidppError::Error(0x07)) => return Ok(Vec::new()),
@@ -73,9 +90,10 @@ pub fn options<T: HidppTransport>(device: &mut Device<T>) -> Result<Vec<u16>, Hi
 
 /// Set the closest exposed rate and return what the device reads back.
 pub fn set<T: HidppTransport>(device: &mut Device<T>, hz: u16) -> Result<u16, HidppError> {
+    let id = active_feature(device)?;
     let rate = nearest_rate(hz);
     let code = code_for_rate(rate).ok_or(HidppError::Short)?;
-    device.call(FEATURE_ID, 0x02, &[code])?;
+    device.call(id, 0x02, &[code])?;
     // Function 0 has already been read by `options` when the descriptor was
     // built, so function 1 is the authoritative read-back.
     get(device)

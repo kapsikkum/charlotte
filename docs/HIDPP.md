@@ -138,8 +138,10 @@ public layout. This module uses the libratbag/Solaar numbering above.
 - fn 3 `setZoneEffect`: long report
   `[zone, mode, 10 effect bytes, 1]`; the trailing `1` asks the device to persist
   to flash.
-- Effect modes written: `0x00` off, `0x01` fixed, `0x0a` breathing, `0x03`
-  cycle. Other reported modes are surfaced as `unknown` and cannot be written.
+- Effect modes: `0x00` off, `0x01` fixed, `0x02` breathing, `0x03` cycle,
+  `0x04` wave, `0x05` starlight, `0x0a` custom. This module writes off, fixed,
+  breathing and cycle; the others are read and surfaced as `unknown` rather
+  than guessed.
 - The feature is exposed only when `getInfo` parses, at least one zone parses,
   and that zone's current effect parses. Zones that fail are skipped.
 - Zone ids come from the device location code: `primary`, `logo`, `left`,
