@@ -241,7 +241,11 @@ impl Bundle {
             a.class
                 .rank()
                 .cmp(&b.class.rank())
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
                 .then_with(|| a.id.cmp(&b.id))
         });
         for (index, vm) in vms.iter_mut().enumerate() {
@@ -283,7 +287,11 @@ pub fn module_status(modules: &[ModuleVm], devices: usize) -> String {
         format!(
             "{} {}",
             modules.len(),
-            if modules.len() == 1 { "module" } else { "modules" }
+            if modules.len() == 1 {
+                "module"
+            } else {
+                "modules"
+            }
         )
     } else {
         format!("{loaded} of {} modules loaded", modules.len())
@@ -398,12 +406,7 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
                 label: label_for(info.settings.get(key), key),
             });
         }
-        panels.push(panel_vm(
-            panel,
-            &info.settings,
-            snapshot,
-            &setting_index,
-        ));
+        panels.push(panel_vm(panel, &info.settings, snapshot, &setting_index));
     }
 
     // Settings that no panel names are still reachable: put them in an "Other"
@@ -605,7 +608,11 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                 })
                 .collect();
             let selected = value
-                .and_then(|value| caps.options.iter().position(|option| &option.value == value))
+                .and_then(|value| {
+                    caps.options
+                        .iter()
+                        .position(|option| &option.value == value)
+                })
                 .unwrap_or(usize::MAX);
             vec![BlockVm::Chips {
                 label: label(),
@@ -768,9 +775,7 @@ fn display_value(value: i32, unit: Option<&str>) -> String {
 }
 
 pub fn is_hex_color(text: &str) -> bool {
-    text.len() == 7
-        && text.starts_with('#')
-        && text[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 // ---------------------------------------------------------------------------
@@ -843,18 +848,12 @@ pub fn parse_setting_value(
             "false" | "0" => Ok(Value::Bool(false)),
             _ => Err(format!("`{raw}` is not an action trigger")),
         },
-        SettingKind::Readout | SettingKind::Chart => {
-            Err("this setting is read-only".to_owned())
-        }
+        SettingKind::Readout | SettingKind::Chart => Err("this setting is read-only".to_owned()),
         SettingKind::Other(kind) => Err(format!("setting kind `{kind}` is not editable")),
     }
 }
 
-fn parse_matrix(
-    caps: &SettingCaps,
-    raw: &str,
-    current: Option<&Value>,
-) -> Result<Value, String> {
+fn parse_matrix(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
     if raw.starts_with('{') {
         let map = parse_color_object(raw, caps, |id| {
             caps.layout
@@ -890,10 +889,7 @@ fn parse_matrix(
         .clone()
         .ok_or_else(|| format!("key at row {row}, column {col} has no id"))?;
 
-    let mut map = current
-        .and_then(object_map)
-        .cloned()
-        .unwrap_or_default();
+    let mut map = current.and_then(object_map).cloned().unwrap_or_default();
     if map.remove(&id).is_none() {
         map.insert(id, JsonValue::String(ACCENT_HEX.to_owned()));
     }
@@ -901,15 +897,11 @@ fn parse_matrix(
 }
 
 fn parse_zones(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
-    let mut map = current
-        .and_then(object_map)
-        .cloned()
-        .unwrap_or_default();
+    let mut map = current.and_then(object_map).cloned().unwrap_or_default();
 
     if raw.starts_with('{') {
-        let parsed = parse_color_object(raw, caps, |id| {
-            caps.zones.iter().any(|zone| zone.id == id)
-        })?;
+        let parsed =
+            parse_color_object(raw, caps, |id| caps.zones.iter().any(|zone| zone.id == id))?;
         return Ok(Value::Other(JsonValue::Object(parsed)));
     }
 
@@ -1174,7 +1166,10 @@ mod tests {
                         ("light.brightness", caps_slider()),
                         ("light.matrix", caps_matrix()),
                         ("report.rate", caps_enum()),
-                        ("firmware", SettingCaps::new(SettingKind::Readout, "Firmware")),
+                        (
+                            "firmware",
+                            SettingCaps::new(SettingKind::Readout, "Firmware"),
+                        ),
                         ("sync", toggle),
                     ],
                 ),
@@ -1218,7 +1213,12 @@ mod tests {
     #[test]
     fn view_model_comes_from_device_info_and_snapshot() {
         let bundle = Bundle::build(
-            vec![module_vm(&manifest("mock"), Path::new("/m"), "loaded", Some(2))],
+            vec![module_vm(
+                &manifest("mock"),
+                Path::new("/m"),
+                "loaded",
+                Some(2),
+            )],
             synthetic(),
         );
         assert_eq!(bundle.devices.len(), 2);
@@ -1237,16 +1237,16 @@ mod tests {
         assert_eq!(keyboard.settings.len(), 5);
 
         match &keyboard.panels[0].blocks[0] {
-            BlockVm::Slider {
-                value, setting, ..
-            } => {
+            BlockVm::Slider { value, setting, .. } => {
                 assert_eq!(*value, 55, "current state wins over the default");
                 assert_eq!(*setting, 0);
             }
             other => panic!("expected slider, got {other:?}"),
         }
         match &keyboard.panels[0].blocks[1] {
-            BlockVm::Matrix { rows, cols, lit, .. } => {
+            BlockVm::Matrix {
+                rows, cols, lit, ..
+            } => {
                 assert_eq!((*rows, *cols), (2, 2));
                 assert!(lit[0], "k00 is lit");
                 assert!(!lit[3], "k11 is off");
@@ -1291,7 +1291,12 @@ mod tests {
         assert!(empty_state(&bundle.devices));
 
         let no_devices = Bundle::build(
-            vec![module_vm(&manifest("mock"), Path::new("/m"), "loaded", Some(0))],
+            vec![module_vm(
+                &manifest("mock"),
+                Path::new("/m"),
+                "loaded",
+                Some(0),
+            )],
             Vec::new(),
         );
         assert!(no_devices.is_empty());
@@ -1327,13 +1332,19 @@ mod tests {
             module_vm(&manifest("a"), Path::new("/a"), "loaded", Some(1)),
             module_vm(&manifest("b"), Path::new("/b"), "failed: crash", None),
         ];
-        assert_eq!(module_status(&rows, 1), "1 of 2 modules loaded · 1 failed · 1 device");
+        assert_eq!(
+            module_status(&rows, 1),
+            "1 of 2 modules loaded · 1 failed · 1 device"
+        );
     }
 
     #[test]
     fn known_pids_map_to_copied_wireframes_and_unknown_models_fall_back() {
         assert_eq!(wireframe_for(0xc099, DeviceClass::Mouse), Wireframe::G502);
-        assert_eq!(wireframe_for(0xc33c, DeviceClass::Keyboard), Wireframe::G512);
+        assert_eq!(
+            wireframe_for(0xc33c, DeviceClass::Keyboard),
+            Wireframe::G512
+        );
         assert_eq!(wireframe_for(0x0a5b, DeviceClass::Headset), Wireframe::G933);
         assert_eq!(wireframe_for(0x028a, DeviceClass::Laptop), Wireframe::Blade);
         assert_eq!(
@@ -1346,10 +1357,7 @@ mod tests {
     #[test]
     fn slider_parses_numbers_and_rejects_text() {
         let caps = caps_slider();
-        assert_eq!(
-            parse_setting_value(&caps, "42", None),
-            Ok(Value::Int(42))
-        );
+        assert_eq!(parse_setting_value(&caps, "42", None), Ok(Value::Int(42)));
         assert_eq!(
             parse_setting_value(&caps, "12.5", None),
             Ok(Value::Float(12.5))
@@ -1360,10 +1368,7 @@ mod tests {
     #[test]
     fn enum_parses_index_label_and_wire_value() {
         let caps = caps_enum();
-        assert_eq!(
-            parse_setting_value(&caps, "0", None),
-            Ok(Value::Int(125))
-        );
+        assert_eq!(parse_setting_value(&caps, "0", None), Ok(Value::Int(125)));
         assert_eq!(
             parse_setting_value(&caps, "1000 Hz", None),
             Ok(Value::Int(1000))
@@ -1420,9 +1425,7 @@ mod tests {
         );
 
         assert!(parse_setting_value(&caps, "9,9", Some(&current)).is_err());
-        assert!(
-            parse_setting_value(&caps, "{\"nope\":\"#000000\"}", None).is_err()
-        );
+        assert!(parse_setting_value(&caps, "{\"nope\":\"#000000\"}", None).is_err());
     }
 
     #[test]

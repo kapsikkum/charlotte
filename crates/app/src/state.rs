@@ -171,8 +171,15 @@ impl State {
             process
                 .open(&device_id)
                 .map_err(|error| format!("{label}: {error}"))?;
-            let applied = ModuleHandle::apply(process, &device_id, Change { key: change.key.clone(), value: change.value })
-                .map_err(|error| format!("{label}: {error}"))?;
+            let applied = ModuleHandle::apply(
+                process,
+                &device_id,
+                Change {
+                    key: change.key.clone(),
+                    value: change.value,
+                },
+            )
+            .map_err(|error| format!("{label}: {error}"))?;
             let reread = process.read(&device_id);
             (applied, reread)
         };
@@ -190,10 +197,7 @@ impl State {
                 if let Some(state) = &applied.state {
                     record.snapshot.state = state.clone();
                 }
-                record
-                    .snapshot
-                    .state
-                    .insert(key, applied.actual.clone());
+                record.snapshot.state.insert(key, applied.actual.clone());
                 record.read_error = Some(error.to_string());
             }
         }
@@ -273,10 +277,10 @@ impl State {
     /// Honest hint for the empty device stage or module list.
     pub fn empty_hint(&self) -> String {
         if self.bundle.modules.is_empty() {
-            let dir = self
-                .paths
-                .as_ref()
-                .map_or_else(|| PathBuf::from("modules"), |paths| paths.modules_dir.clone());
+            let dir = self.paths.as_ref().map_or_else(
+                || PathBuf::from("modules"),
+                |paths| paths.modules_dir.clone(),
+            );
             let searched = self
                 .search_paths
                 .iter()
@@ -302,9 +306,10 @@ impl State {
     }
 
     pub fn modules_dir(&self) -> PathBuf {
-        self.paths
-            .as_ref()
-            .map_or_else(|| PathBuf::from("modules"), |paths| paths.modules_dir.clone())
+        self.paths.as_ref().map_or_else(
+            || PathBuf::from("modules"),
+            |paths| paths.modules_dir.clone(),
+        )
     }
 
     pub fn search_paths(&self) -> &[PathBuf] {
@@ -363,10 +368,7 @@ fn enumerate_records(
     let mut records = Vec::with_capacity(devices.len());
     for info in devices {
         let id = info.id.clone();
-        let (snapshot, read_error) = match process
-            .open(&id)
-            .and_then(|()| process.read(&id))
-        {
+        let (snapshot, read_error) = match process.open(&id).and_then(|()| process.read(&id)) {
             Ok(snapshot) => (snapshot, None),
             Err(error) => (Snapshot::default(), Some(error.to_string())),
         };

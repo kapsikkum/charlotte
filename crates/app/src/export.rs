@@ -70,7 +70,8 @@ pub fn to_toml(
     );
     root.insert(
         "app".to_owned(),
-        Value::try_from(&config.app).map_err(|error| format!("cannot encode app settings: {error}"))?,
+        Value::try_from(&config.app)
+            .map_err(|error| format!("cannot encode app settings: {error}"))?,
     );
 
     let mut device_tables = Table::new();
@@ -120,7 +121,10 @@ fn write_atomic(dir: &Path, name: &str, text: &str) -> Result<(), String> {
     };
     if let Err(error) = write() {
         let _ = fs::remove_file(&temp);
-        return Err(format!("cannot write {}: {error}", dir.join(name).display()));
+        return Err(format!(
+            "cannot write {}: {error}",
+            dir.join(name).display()
+        ));
     }
     Ok(())
 }
@@ -160,10 +164,7 @@ mod tests {
     fn date_formatting_covers_epoch_and_leap_day() {
         assert_eq!(date_from_unix(0), "1970-01-01");
         assert_eq!(date_from_unix(1_709_164_800), "2024-02-29");
-        assert_eq!(
-            iso_from_unix(1_709_164_800),
-            "2024-02-29T00:00:00Z"
-        );
+        assert_eq!(iso_from_unix(1_709_164_800), "2024-02-29T00:00:00Z");
         assert_eq!(
             filename(1_709_164_800),
             "charlotte-settings-2024-02-29.toml"
@@ -177,7 +178,10 @@ mod tests {
 
         let mut state = BTreeMap::new();
         state.insert("dpi.x".to_owned(), DeviceValue::Int(1600));
-        state.insert("light.zone1".to_owned(), DeviceValue::String("#ff0000".to_owned()));
+        state.insert(
+            "light.zone1".to_owned(),
+            DeviceValue::String("#ff0000".to_owned()),
+        );
         let snapshot = Snapshot {
             state,
             sensors: Vec::new(),
@@ -208,10 +212,7 @@ mod tests {
             Some(&Value::String("#ff0000".to_owned()))
         );
         let app = parsed.get("app").and_then(Value::as_table).unwrap();
-        assert_eq!(
-            app.get("start_minimized"),
-            Some(&Value::Boolean(false))
-        );
+        assert_eq!(app.get("start_minimized"), Some(&Value::Boolean(false)));
     }
 
     #[test]

@@ -182,11 +182,7 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
             out.max = *max;
             out.setting = *setting as i32;
         }
-        BlockVm::Toggle {
-            label,
-            on,
-            setting,
-        } => {
+        BlockVm::Toggle { label, on, setting } => {
             out.kind = BLOCK_TOGGLE;
             out.label = label.clone().into();
             out.enabled = *on;
@@ -521,7 +517,11 @@ mod tests {
         let bundle = bundle();
         let panels = panels(&bundle.devices[0]);
         assert_eq!(panels.len(), 2);
-        assert!(panels.iter().all(|panel| panel.wide && panel.span == 2 && panel.col == 0));
+        assert!(
+            panels
+                .iter()
+                .all(|panel| panel.wide && panel.span == 2 && panel.col == 0)
+        );
         assert_eq!(panels[0].row, 0);
         assert_eq!(panels[1].row, 1);
     }

@@ -51,13 +51,16 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         Some("-h" | "--help") => Ok(Command::Help),
         Some("--dump-vm") => {
             if rest.len() > 1 {
-                return Err(format!("unexpected argument after `--dump-vm`: {}", rest[1]));
+                return Err(format!(
+                    "unexpected argument after `--dump-vm`: {}",
+                    rest[1]
+                ));
             }
             Ok(Command::DumpVm(discovery))
         }
-        Some("--dump" | "--list-modules" | "--set" | "--probe" | "--permissions" | "--install-udev") => {
-            Ok(Command::Cli(args.to_vec()))
-        }
+        Some(
+            "--dump" | "--list-modules" | "--set" | "--probe" | "--permissions" | "--install-udev",
+        ) => Ok(Command::Cli(args.to_vec())),
         Some(other) => Err(format!("unknown command {other}")),
     }
 }
@@ -247,7 +250,11 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
                 return;
             };
             let mut state = state.borrow_mut();
-            let result = state.apply(device_index as usize, setting_index as usize, value.as_str());
+            let result = state.apply(
+                device_index as usize,
+                setting_index as usize,
+                value.as_str(),
+            );
             let device = state.bundle.device(device_index as usize).cloned();
             let read_error = state.record_error(device_index as usize);
             ui::apply_bundle(&ui, &state);
@@ -332,7 +339,9 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
             let mut state = state.borrow_mut();
             match state.set_app_toggle(name.as_str(), value) {
                 Ok(()) => {
-                    ui.set_settings_status(format!("Saved to {}", state.config_path.display()).into());
+                    ui.set_settings_status(
+                        format!("Saved to {}", state.config_path.display()).into(),
+                    );
                     ui.set_settings_status_error(false);
                 }
                 Err(error) => {
@@ -354,7 +363,13 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
             let mut state = state.borrow_mut();
             match state.reset_config() {
                 Ok(()) => {
-                    ui.set_settings_status(format!("Reset to defaults and saved to {}", state.config_path.display()).into());
+                    ui.set_settings_status(
+                        format!(
+                            "Reset to defaults and saved to {}",
+                            state.config_path.display()
+                        )
+                        .into(),
+                    );
                     ui.set_settings_status_error(false);
                 }
                 Err(error) => {
