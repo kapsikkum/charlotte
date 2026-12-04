@@ -157,7 +157,10 @@ fn sequence_rollback_fails() {
 
     assert!(matches!(
         verify_index(&bytes, &[signature], &[pinned], valid_now(), Some(43)),
-        Err(RepoError::Rollback { found: 42, minimum: 43 })
+        Err(RepoError::Rollback {
+            found: 42,
+            minimum: 43
+        })
     ));
     let (signing, pinned) = keypair();
     let (bytes, signature) = signed(&value, &signing);
@@ -326,7 +329,9 @@ fn tar_with_raw_name(name: &[u8], data: &[u8]) -> Vec<u8> {
     let mut header = tar::Header::new_gnu();
     header.set_size(data.len() as u64);
     header.set_mode(0o644);
-    builder.append_data(&mut header, "placeholder", data).unwrap();
+    builder
+        .append_data(&mut header, "placeholder", data)
+        .unwrap();
     let mut bytes = builder.into_inner().unwrap();
 
     bytes[..100].fill(0);
@@ -387,7 +392,10 @@ fn installs_zstd_archive_and_records_previous() {
     assert_eq!(installed.path, dest.join(id).join(new));
     assert!(installed.path.join("module.toml").is_file());
     assert!(installed.path.join("bin/demo").is_file());
-    assert_eq!(fs::read(installed.path.join("bin/demo")).unwrap(), b"binary");
+    assert_eq!(
+        fs::read(installed.path.join("bin/demo")).unwrap(),
+        b"binary"
+    );
 
     let state: Value =
         serde_json::from_slice(&fs::read(dest.join(id).join("state.json")).unwrap()).unwrap();
@@ -407,15 +415,20 @@ fn plain_tar_fallback_installs() {
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
 
-    let installed =
-        install_archive(&tar, &module_entry(id, version), &asset, &[pinned], temp.path(), 0)
-            .unwrap();
-    assert_eq!(installed.version, version);
-    assert!(installed.previous.is_none());
-    let state: Value = serde_json::from_slice(
-        &fs::read(temp.path().join(id).join("state.json")).unwrap(),
+    let installed = install_archive(
+        &tar,
+        &module_entry(id, version),
+        &asset,
+        &[pinned],
+        temp.path(),
+        0,
     )
     .unwrap();
+    assert_eq!(installed.version, version);
+    assert!(installed.previous.is_none());
+    let state: Value =
+        serde_json::from_slice(&fs::read(temp.path().join(id).join("state.json")).unwrap())
+            .unwrap();
     assert_eq!(state["active"], version);
     assert!(state["previous"].is_null());
 }
@@ -432,10 +445,7 @@ fn rejects_path_traversal() {
 
     let err =
         install_archive(&tar, &module_entry(id, version), &asset, &[pinned], dest, 0).unwrap_err();
-    assert!(
-        matches!(err, RepoError::Archive("unsafe path")),
-        "{err}"
-    );
+    assert!(matches!(err, RepoError::Archive("unsafe path")), "{err}");
     assert!(!staging(dest, id, version).exists());
     assert!(!dest.join("escape").exists());
 }
@@ -522,9 +532,15 @@ fn rejects_missing_manifest() {
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
 
-    let err =
-        install_archive(&tar, &module_entry(id, version), &asset, &[pinned], temp.path(), 0)
-            .unwrap_err();
+    let err = install_archive(
+        &tar,
+        &module_entry(id, version),
+        &asset,
+        &[pinned],
+        temp.path(),
+        0,
+    )
+    .unwrap_err();
     assert!(
         matches!(err, RepoError::Archive("module.toml missing")),
         "{err}"
@@ -578,15 +594,8 @@ fn install_verifies_asset_before_staging() {
     let mut asset = asset_for(&tar, &signing);
     asset.signature = base64_encode(&signing.sign(b"different bytes").to_bytes());
 
-    let err = install_archive(
-        &tar,
-        &module_entry(id, version),
-        &asset,
-        &[pinned],
-        dest,
-        0,
-    )
-    .unwrap_err();
+    let err =
+        install_archive(&tar, &module_entry(id, version), &asset, &[pinned], dest, 0).unwrap_err();
     assert!(matches!(err, RepoError::BadAssetSignature), "{err}");
     assert!(!staging(dest, id, version).exists());
     assert!(!dest.join(".staging").exists());

@@ -75,7 +75,12 @@
                 in !(builtins.elem base [ "target" "dist" "result" ".direnv" ]);
             };
 
-            cargoLock.lockFile = ./Cargo.lock;
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+              outputHashes = {
+                "librazer-0.12.0" = "sha256-dLyFV9dgKsIlcikjWtTb3DoX+N+Hz7cQUdYO+LA3F4A=";
+              };
+            };
             cargoBuildFlags = [ "-p" "charlotte-app" "-p" "logitech-hidpp" "-p" "razer-laptop" ];
 
             nativeBuildInputs = with pkgs; [ pkg-config makeWrapper ];

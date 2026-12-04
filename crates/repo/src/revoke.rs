@@ -10,11 +10,7 @@ use crate::index::{Index, Revocation};
 /// A malformed version never matches. A malformed range never matches either;
 /// the schema should have rejected it earlier, and the core is expected to
 /// surface the broken index rather than guess a range.
-pub fn is_revoked<'a>(
-    index: &'a Index,
-    module_id: &str,
-    version: &str,
-) -> Option<&'a Revocation> {
+pub fn is_revoked<'a>(index: &'a Index, module_id: &str, version: &str) -> Option<&'a Revocation> {
     let version = Version::parse(version).ok()?;
     index
         .revoked

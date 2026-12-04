@@ -55,9 +55,7 @@ impl fmt::Display for RepoError {
             Self::HashMismatch => f.write_str("asset sha256 mismatch"),
             Self::SizeMismatch => f.write_str("asset size mismatch"),
             Self::Archive(reason) => write!(f, "invalid module archive: {reason}"),
-            Self::Mismatch => {
-                f.write_str("packaged module.toml does not match the index entry")
-            }
+            Self::Mismatch => f.write_str("packaged module.toml does not match the index entry"),
             Self::Io(err) => write!(f, "io error: {err}"),
             Self::Json => f.write_str("invalid json"),
             Self::Toml => f.write_str("invalid module.toml"),

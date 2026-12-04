@@ -197,9 +197,7 @@ pub fn verify_asset_signature(
         return Err(RepoError::MissingSignature);
     }
     let raw = base64_decode(&asset.signature).ok_or(RepoError::BadAssetSignature)?;
-    let signature: [u8; 64] = raw
-        .try_into()
-        .map_err(|_| RepoError::BadAssetSignature)?;
+    let signature: [u8; 64] = raw.try_into().map_err(|_| RepoError::BadAssetSignature)?;
     if pinned
         .iter()
         .any(|key| pinned_key_verifies(asset_bytes, &signature, key))

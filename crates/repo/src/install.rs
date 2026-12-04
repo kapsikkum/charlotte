@@ -182,19 +182,14 @@ fn read_active(path: &Path) -> Result<Option<String>, RepoError> {
     }
 }
 
-fn write_state(
-    path: &Path,
-    active: &str,
-    previous: Option<&str>,
-) -> Result<(), RepoError> {
+fn write_state(path: &Path, active: &str, previous: Option<&str>) -> Result<(), RepoError> {
     #[derive(serde::Serialize)]
     struct StateOut<'a> {
         active: &'a str,
         previous: Option<&'a str>,
     }
 
-    let bytes = serde_json::to_vec(&StateOut { active, previous })
-        .map_err(|_| RepoError::Json)?;
+    let bytes = serde_json::to_vec(&StateOut { active, previous }).map_err(|_| RepoError::Json)?;
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     fs::write(&tmp, bytes)?;
 

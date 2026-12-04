@@ -89,8 +89,8 @@ pub fn parse_rfc3339(input: &str) -> Option<u64> {
     }
 
     let days = days_from_civil(year, month, day);
-    let unix = days * 86_400 + hour as i64 * 3_600 + minute as i64 * 60 + second as i64
-        - offset_seconds;
+    let unix =
+        days * 86_400 + hour as i64 * 3_600 + minute as i64 * 60 + second as i64 - offset_seconds;
     u64::try_from(unix).ok()
 }
 
@@ -119,15 +119,13 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year_of_era = year - era * 400;
     let month_prime = (month as i64 + 9) % 12;
     let day_of_year = (153 * month_prime + 2) / 5 + day as i64 - 1;
-    let day_of_era =
-        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
 
 /// Standard padded base64. Used by repo tooling and tests.
 pub fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = u32::from(chunk[0]);
