@@ -86,6 +86,7 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", TAG+="uaccess"
 - `docs/CONFIG.md` — settings file
 - `docs/MODULE-REPO.md` — signing and distribution
 - `docs/PACKAGING.md` — artifacts and paths
+- `docs/PERMISSIONS.md` — HID access on Linux/Windows, one-prompt udev helper
 - `docs/FINDINGS*.md` — reverse-engineering notes
 
 ## License
