@@ -1,0 +1,19 @@
+[package]
+name = "charlotte-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "charlotte_core"
+path = "src/lib.rs"
+
+# No `[[bin]] charlotte`: the UI crate owns the single `charlotte` executable.
+# Cargo still builds the thin `src/main.rs` wrapper as `charlotte-core`.
+
+[dependencies]
+charlotte-codecs = { path = "../codecs" }
+charlotte-device-core = { path = "../device-core" }
+charlotte-hid = { path = "../hid" }
+charlotte-module-host = { path = "../module-host" }
+serde_json = { workspace = true }

@@ -1,0 +1,10 @@
+/target/
+/dist/
+/result
+.direnv/
+/src/
+/graphify-out/
+design/photos/
+modules/*/bin/
+*.corrupt-*
+/design/*.png

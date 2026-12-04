@@ -1,0 +1,1702 @@
+// Charlotte — Slint UI shell.
+//
+// All content comes from the Rust view model in src/model.rs; this file only
+// lays it out. Interactive controls call back into the host: sliders on
+// release, chips/toggles/colours immediately. Nothing is staged locally.
+
+import { ScrollView } from "std-widgets.slint";
+
+export global Palette {
+    in-out property <color> bg: #16181C;
+    in-out property <color> bg1: #1B1E23;
+    in-out property <color> panel: #1B1E23;
+    in-out property <color> bg2: #20242A;
+    in-out property <color> bg3: #252A31;
+    in-out property <color> line: #292E36;
+    in-out property <color> line2: #343A44;
+    in-out property <color> text: #E7EAEE;
+    in-out property <color> muted: #9098A3;
+    in-out property <color> dim: #6B7480;
+    in-out property <color> accent: #D9A441;
+    in-out property <color> accent-hi: #F6D27A;
+    in-out property <color> danger: #E5484D;
+    in-out property <color> ok: #7FB069;
+}
+
+export struct UiStageDevice {
+    index: int,
+    name: string,
+    meta: string,
+    art: int,
+}
+
+export struct UiRailDevice {
+    index: int,
+    name: string,
+    meta: string,
+    battery: string,
+    glyph: int,
+}
+
+export struct UiPanel {
+    index: int,
+    title: string,
+    note: string,
+    wide: bool,
+    // Two-column slot; `index` is the position in the single-column layout.
+    row: int,
+    col: int,
+    span: int,
+}
+
+export struct UiBlock {
+    panel: int,
+    // 0 chips, 1 slider, 2 matrix, 3 zones, 4 readout, 5 toggle,
+    // 6 colour, 7 action
+    kind: int,
+    label: string,
+    value: string,
+    numeric: int,
+    enabled: bool,
+    min: int,
+    max: int,
+    selected: int,
+    opt0: string,
+    opt1: string,
+    opt2: string,
+    opt3: string,
+    opt4: string,
+    count: int,
+    // Index into the device's setting list, -1 when not editable.
+    setting: int,
+    swatch: color,
+}
+
+export struct UiZone {
+    panel: int,
+    label: string,
+    color: color,
+    effect: string,
+}
+
+export struct UiCell {
+    row: int,
+    col: int,
+    on: bool,
+}
+
+export struct UiCellRow {
+    cells: [UiCell],
+}
+
+export struct UiModule {
+    name: string,
+    version: string,
+    abi: string,
+    devices: string,
+    provenance: string,
+    os: string,
+    path: string,
+    status: string,
+    ok: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Primitives
+// ---------------------------------------------------------------------------
+
+component Glyph inherits Rectangle {
+    in property <int> kind;
+    in property <color> tint: Palette.muted;
+    width: 16px;
+    height: 16px;
+
+    if kind == 0 : Rectangle {
+        x: 1.5px; y: 2.5px; width: 13px; height: 8px;
+        border-width: 1.4px; border-color: tint; border-radius: 1px;
+    }
+    if kind == 0 : Rectangle {
+        x: 5px; y: 13px; width: 6px; height: 1.4px; background: tint;
+    }
+    if kind == 1 : Rectangle {
+        x: 1px; y: 4px; width: 14px; height: 8px;
+        border-width: 1.4px; border-color: tint; border-radius: 1px;
+    }
+    if kind == 1 : Rectangle { x: 4px; y: 6.5px; width: 1.4px; height: 1.4px; background: tint; }
+    if kind == 1 : Rectangle { x: 7px; y: 6.5px; width: 1.4px; height: 1.4px; background: tint; }
+    if kind == 1 : Rectangle { x: 10px; y: 6.5px; width: 2.6px; height: 1.4px; background: tint; }
+    if kind == 1 : Rectangle { x: 4px; y: 9.5px; width: 8px; height: 1.4px; background: tint; }
+    if kind == 2 : Rectangle {
+        x: 4px; y: 1.5px; width: 8px; height: 13px;
+        border-width: 1.4px; border-color: tint; border-radius: 4px;
+    }
+    if kind == 2 : Rectangle { x: 7.3px; y: 2px; width: 1.4px; height: 4px; background: tint; }
+    if kind == 3 : Path {
+        width: 16px; height: 16px; stroke: tint; stroke-width: 1.4px; fill: transparent;
+        commands: "M 3 9 L 3 7 C 3 4 5 2 8 2 C 11 2 13 4 13 7 L 13 9";
+    }
+    if kind == 3 : Rectangle { x: 1.5px; y: 8.5px; width: 3px; height: 4.5px; border-width: 1.3px; border-color: tint; border-radius: 1.5px; }
+    if kind == 3 : Rectangle { x: 11.5px; y: 8.5px; width: 3px; height: 4.5px; border-width: 1.3px; border-color: tint; border-radius: 1.5px; }
+    if kind == 4 : Rectangle {
+        x: 1px; y: 4px; width: 14px; height: 8px;
+        border-width: 1.3px; border-color: tint; border-radius: 1px;
+    }
+    if kind == 4 : Rectangle { x: 4px; y: 6.5px; width: 8px; height: 1.2px; background: tint; }
+}
+
+component NavIcon inherits Rectangle {
+    in property <int> kind;
+    in property <color> tint: Palette.muted;
+    width: 16px;
+    height: 16px;
+
+    if kind == 0 : Rectangle {
+        x: 2px; y: 2.5px; width: 12px; height: 8px;
+        border-width: 1.5px; border-color: tint; border-radius: 1px;
+    }
+    if kind == 0 : Rectangle { x: 5.5px; y: 13.5px; width: 5px; height: 1.5px; background: tint; }
+    if kind == 0 : Rectangle { x: 7.25px; y: 10.5px; width: 1.5px; height: 3px; background: tint; }
+    if kind == 1 : Rectangle { x: 2px; y: 3.5px; width: 12px; height: 1.4px; background: tint; }
+    if kind == 1 : Rectangle { x: 9px; y: 1.8px; width: 4px; height: 4px; border-radius: 2px; background: tint; }
+    if kind == 1 : Rectangle { x: 2px; y: 7.3px; width: 12px; height: 1.4px; background: tint; }
+    if kind == 1 : Rectangle { x: 3px; y: 5.6px; width: 4px; height: 4px; border-radius: 2px; background: tint; }
+    if kind == 1 : Rectangle { x: 2px; y: 11.1px; width: 12px; height: 1.4px; background: tint; }
+    if kind == 1 : Rectangle { x: 7px; y: 9.4px; width: 4px; height: 4px; border-radius: 2px; background: tint; }
+    if kind == 2 : Path {
+        width: 16px; height: 16px; stroke: tint; stroke-width: 1.4px; fill: transparent;
+        commands: "M 8 1.8 L 14 5 L 14 11 L 8 14.2 L 2 11 L 2 5 Z";
+    }
+    if kind == 2 : Path {
+        width: 16px; height: 16px; stroke: tint; stroke-width: 1.4px; fill: transparent;
+        commands: "M 2 5 L 8 8.2 L 14 5 M 8 8.2 L 8 14.2";
+    }
+    if kind == 3 : Rectangle {
+        x: 1.8px; y: 1.8px; width: 12.4px; height: 12.4px;
+        border-width: 1.5px; border-color: tint; border-radius: 7px;
+    }
+    if kind == 3 : Rectangle { x: 7.3px; y: 6.8px; width: 1.4px; height: 4.2px; background: tint; }
+    if kind == 3 : Rectangle { x: 7.3px; y: 4.4px; width: 1.4px; height: 1.4px; border-radius: 1px; background: tint; }
+}
+
+component NavButton inherits Rectangle {
+    in property <string> label;
+    in property <int> icon-kind;
+    in property <bool> selected;
+    in property <bool> compact;
+    callback clicked;
+    height: 34px;
+    border-radius: 6px;
+    background: selected ? Palette.bg2 : (ta.has-hover ? Palette.bg2 : transparent);
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: compact ? 0px : 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        alignment: compact ? center : start;
+        VerticalLayout {
+            alignment: center;
+            NavIcon { kind: icon-kind; tint: selected ? Palette.text : Palette.muted; }
+        }
+        if !compact : Text {
+            text: label;
+            color: selected ? Palette.text : Palette.muted;
+            font-size: 12.5px;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        x: 0;
+        width: selected ? 2px : 0px;
+        height: 18px;
+        y: (parent.height - self.height) / 2;
+        background: Palette.accent;
+        border-radius: 1px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    height: 26px;
+    border-radius: 6px;
+    background: on ? #2A2312 : (ta.has-hover ? Palette.bg3 : transparent);
+    border-width: 1px;
+    border-color: on ? Palette.accent : (ta.has-hover ? #46505C : Palette.line2);
+
+    Text {
+        text: label;
+        color: on ? Palette.accent-hi : (ta.has-hover ? Palette.text : Palette.muted);
+        font-size: 11.5px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    width: 32px;
+    height: 18px;
+    border-radius: 9px;
+    background: on ? #3A2F14 : #2C323A;
+    border-width: 1px;
+    border-color: on ? Palette.accent : Palette.line2;
+
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        y: 2px;
+        x: on ? 17px : 2px;
+        border-radius: 6px;
+        background: on ? Palette.accent-hi : #8A929C;
+    }
+}
+
+component Divider inherits Rectangle {
+    height: 1px;
+    background: #22262C;
+}
+
+component Button inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> ghost;
+    callback clicked;
+    height: 30px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: primary ? Palette.accent : Palette.line2;
+    background: primary ? (ta.has-hover ? Palette.accent-hi : Palette.accent)
+        : (ghost ? transparent : (ta.has-hover ? Palette.bg3 : Palette.bg2));
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: label;
+            color: primary ? #1A1406 : Palette.text;
+            font-size: 12px;
+            font-weight: primary ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component LinkButton inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    height: 20px;
+    Text {
+        text: label;
+        color: ta.has-hover ? Palette.text : Palette.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// A label/value line. The value keeps its natural width; the label gives way.
+component ReadoutRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> divider: true;
+    height: 34px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        spacing: 16px;
+        Text {
+            text: label;
+            color: Palette.muted;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: value;
+            color: Palette.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            overflow: elide;
+        }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    in property <bool> divider: true;
+    callback toggled(bool);
+    height: 38px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        spacing: 16px;
+        Text {
+            text: label;
+            color: Palette.muted;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Switch { on: root.on; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.on); }
+    }
+}
+
+// Label and value on one line, the track full width underneath.
+component SliderRow inherits Rectangle {
+    in property <string> label;
+    in property <int> value;
+    in property <int> min;
+    in property <int> max;
+    in property <string> display;
+    in property <bool> divider: true;
+    callback released(int);
+    in-out property <int> shown: value;
+    in-out property <bool> dragging: false;
+    height: 52px;
+    private property <float> ratio: max > min ? (root.shown - min) / (max - min) : 0.0;
+
+    changed value => { if (!root.dragging) { root.shown = root.value; } }
+
+    pure function value-at(x: length) -> int {
+        if (root.max <= root.min) { return root.min; }
+        return (root.min + (root.max - root.min) * ((x - 7px) / (track.width - 14px)).clamp(0.0, 1.0)).round();
+    }
+
+    if divider : Divider { y: 0; }
+    Text {
+        x: 0;
+        y: 8px;
+        height: 16px;
+        width: parent.width - 100px;
+        text: label;
+        color: Palette.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: parent.width - 96px;
+        y: 8px;
+        height: 16px;
+        width: 96px;
+        text: display;
+        color: Palette.text;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    track := Rectangle {
+        x: 0;
+        y: 28px;
+        width: parent.width;
+        height: 18px;
+        Rectangle {
+            x: 0;
+            y: 7px;
+            width: parent.width;
+            height: 4px;
+            border-radius: 2px;
+            background: #3A414B;
+        }
+        Rectangle {
+            x: 0;
+            y: 7px;
+            width: 7px + (parent.width - 14px) * root.ratio;
+            height: 4px;
+            border-radius: 2px;
+            background: Palette.accent;
+        }
+        Rectangle {
+            x: (parent.width - 14px) * root.ratio;
+            y: 2px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: Palette.accent-hi;
+            border-width: 2px;
+            border-color: Palette.panel;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    root.dragging = true;
+                    root.shown = root.value-at(ta.mouse-x);
+                } else if (ev.kind == PointerEventKind.move) {
+                    if (root.dragging) {
+                        root.shown = root.value-at(ta.mouse-x);
+                    }
+                } else if (ev.kind == PointerEventKind.up) {
+                    if (root.dragging) {
+                        root.dragging = false;
+                        root.released(root.shown);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Chips wrap into evenly filled rows of equal-width buttons.
+component ChipsRow inherits Rectangle {
+    in property <UiBlock> block;
+    in property <bool> first;
+    callback pick(int);
+
+    private property <int> longest: Math.max(
+        Math.max(Math.max(block.opt0.character-count, block.opt1.character-count), Math.max(block.opt2.character-count, block.opt3.character-count)),
+        block.opt4.character-count);
+    private property <length> chip-w: Math.max(66px, longest * 6.6px + 26px);
+    private property <int> fit: Math.max(1, Math.floor((root.width + 6px) / (chip-w + 6px)));
+    private property <int> rows: Math.max(1, Math.ceil(block.count / fit));
+    private property <int> cols: Math.max(1, Math.ceil(block.count / rows));
+    private property <length> label-h: block.label != "" ? 22px : 0px;
+    private property <length> top: first ? 0px : 12px;
+
+    height: top + label-h + rows * 26px + (rows - 1) * 6px + 2px;
+
+    if block.label != "" : Text {
+        x: 0;
+        y: root.top;
+        width: parent.width;
+        height: 16px;
+        text: block.label;
+        color: Palette.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    if block.count > 0 : Chip {
+        x: 0; y: root.top + root.label-h; width: root.chip-w;
+        label: block.opt0; on: block.selected == 0; clicked => { root.pick(0); }
+    }
+    if block.count > 1 : Chip {
+        x: Math.mod(1, root.cols) * (root.chip-w + 6px);
+        y: root.top + root.label-h + Math.floor(1 / root.cols) * 32px;
+        width: root.chip-w;
+        label: block.opt1; on: block.selected == 1; clicked => { root.pick(1); }
+    }
+    if block.count > 2 : Chip {
+        x: Math.mod(2, root.cols) * (root.chip-w + 6px);
+        y: root.top + root.label-h + Math.floor(2 / root.cols) * 32px;
+        width: root.chip-w;
+        label: block.opt2; on: block.selected == 2; clicked => { root.pick(2); }
+    }
+    if block.count > 3 : Chip {
+        x: Math.mod(3, root.cols) * (root.chip-w + 6px);
+        y: root.top + root.label-h + Math.floor(3 / root.cols) * 32px;
+        width: root.chip-w;
+        label: block.opt3; on: block.selected == 3; clicked => { root.pick(3); }
+    }
+    if block.count > 4 : Chip {
+        x: Math.mod(4, root.cols) * (root.chip-w + 6px);
+        y: root.top + root.label-h + Math.floor(4 / root.cols) * 32px;
+        width: root.chip-w;
+        label: block.opt4; on: block.selected == 4; clicked => { root.pick(4); }
+    }
+}
+
+component MatrixBlock inherits Rectangle {
+    in property <[UiCellRow]> rows;
+    in property <bool> first;
+    callback cell(int, int);
+    height: (first ? 0px : 12px) + rows.length * 22px + 2px;
+    VerticalLayout {
+        padding-top: first ? 0px : 12px;
+        spacing: 4px;
+        alignment: start;
+        for row in rows : HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            for c in row.cells : Rectangle {
+                min-width: 12px;
+                max-width: 30px;
+                horizontal-stretch: 1;
+                height: 18px;
+                border-radius: 3px;
+                background: c.on ? #3A2F14 : #242830;
+                border-width: 1px;
+                border-color: c.on ? #5A4A22 : #2C323A;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cell(c.row, c.col); }
+                }
+            }
+        }
+    }
+}
+
+component ZoneItem inherits Rectangle {
+    in property <UiZone> zone;
+    in property <bool> shown;
+    in property <bool> first;
+    height: shown ? (first ? 34px : 42px) : 0px;
+    visible: shown;
+    Rectangle {
+        y: parent.height - 34px;
+        height: 34px;
+        background: Palette.bg2;
+        border-width: 1px;
+        border-color: Palette.line;
+        border-radius: 6px;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 4px;
+                    background: zone.color;
+                    border-width: 1px;
+                    border-color: Palette.line2;
+                }
+            }
+            Text {
+                text: zone.label;
+                color: Palette.text;
+                font-size: 12px;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: zone.effect;
+                color: Palette.muted;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+component ZonesBlock inherits Rectangle {
+    in property <[UiZone]> zones;
+    in property <int> panel;
+    in property <bool> first;
+    VerticalLayout {
+        spacing: 0;
+        for z[i] in zones : VerticalLayout {
+            ZoneItem {
+                zone: z;
+                shown: z.panel == root.panel;
+                first: root.first && (i == 0 || zones[i - 1].panel != root.panel);
+            }
+        }
+    }
+}
+
+component ColorRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> swatch;
+    in property <bool> divider: true;
+    callback pick(string);
+    height: 66px;
+    if divider : Divider { y: 0; }
+    Text {
+        x: 0;
+        y: 9px;
+        height: 16px;
+        width: parent.width - 100px;
+        text: root.label;
+        color: Palette.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle {
+        x: parent.width - 100px;
+        y: 9px;
+        width: 100px;
+        height: 16px;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            Text {
+                text: root.value;
+                color: Palette.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 4px;
+                    visible: root.value != "";
+                    background: root.swatch;
+                    border-width: 1px;
+                    border-color: Palette.line2;
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        y: 32px;
+        height: 22px;
+        spacing: 8px;
+        alignment: start;
+        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #D9A441; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#D9A441"); } } }
+        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #E5484D; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#E5484D"); } } }
+        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #7FB069; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#7FB069"); } } }
+        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #4C8DFF; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#4C8DFF"); } } }
+        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #FFFFFF; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#FFFFFF"); } } }
+    }
+}
+
+component ActionRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> divider: true;
+    callback clicked;
+    height: 46px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        padding-top: 1px;
+        spacing: 16px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { label: "Run"; clicked => { root.clicked(); } }
+        }
+    }
+}
+
+component BlockView inherits Rectangle {
+    in property <UiBlock> block;
+    in property <bool> first;
+    in property <[UiZone]> zones;
+    in property <[UiCellRow]> cell-rows;
+    callback commit(int, string);
+    height: inner.preferred-height;
+    inner := VerticalLayout {
+        spacing: 0;
+        if block.kind == 0 : ChipsRow {
+            block: block;
+            first: root.first;
+            pick(index) => { root.commit(block.setting, "\{index}"); }
+        }
+        if block.kind == 1 : SliderRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.numeric;
+            min: block.min;
+            max: block.max;
+            display: block.value;
+            released(v) => { root.commit(block.setting, "\{v}"); }
+        }
+        if block.kind == 2 : MatrixBlock {
+            first: root.first;
+            rows: cell-rows;
+            cell(row, col) => { root.commit(block.setting, "\{row},\{col}"); }
+        }
+        if block.kind == 3 : ZonesBlock { zones: zones; panel: block.panel; first: root.first; }
+        if block.kind == 4 : ReadoutRow { divider: !root.first; label: block.label; value: block.value; }
+        if block.kind == 5 : ToggleRow {
+            divider: !root.first;
+            label: block.label;
+            on: block.enabled;
+            toggled(flag) => { root.commit(block.setting, flag ? "true" : "false"); }
+        }
+        if block.kind == 6 : ColorRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            swatch: block.swatch;
+            pick(hex) => { root.commit(block.setting, hex); }
+        }
+        if block.kind == 7 : ActionRow {
+            divider: !root.first;
+            label: block.label;
+            clicked => { root.commit(block.setting, "run"); }
+        }
+    }
+}
+
+component PanelCard inherits Rectangle {
+    in property <UiPanel> panel;
+    in property <[UiBlock]> blocks;
+    in property <[UiZone]> zones;
+    in property <[UiCellRow]> cell-rows;
+    callback commit(int, string);
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.line;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding: 14px;
+        padding-bottom: 12px;
+        spacing: 0;
+        HorizontalLayout {
+            height: 24px;
+            spacing: 8px;
+            Text {
+                text: panel.title;
+                color: Palette.text;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if panel.note != "" : Text {
+                text: panel.note;
+                color: Palette.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle { height: 6px; }
+        for b[i] in blocks : VerticalLayout {
+            if b.panel == panel.index : BlockView {
+                block: b;
+                first: i == 0 || blocks[i - 1].panel != panel.index;
+                zones: zones;
+                cell-rows: cell-rows;
+                commit(setting, value) => { root.commit(setting, value); }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+component Banner inherits Rectangle {
+    in property <string> message;
+    in property <color> tone: Palette.muted;
+    in property <color> fill: Palette.bg2;
+    in property <color> edge: Palette.line;
+    in property <string> mark;
+    in property <string> action;
+    callback activated;
+    border-width: 1px;
+    border-color: edge;
+    background: fill;
+    border-radius: 6px;
+    HorizontalLayout {
+        padding: 9px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        if mark != "" : Text { text: mark; color: tone; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+        Text {
+            text: message;
+            color: tone;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if action != "" : VerticalLayout {
+            alignment: center;
+            LinkButton { label: action; clicked => { root.activated(); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage
+// ---------------------------------------------------------------------------
+
+component StageDevice inherits Rectangle {
+    in property <int> index;
+    in property <string> label;
+    in property <string> meta;
+    in property <int> art;
+    in property <bool> selected;
+    callback clicked;
+
+    // Largest art width and height/width of each wireframe's viewBox.
+    private property <length> art-w: art == 0 ? 300px : art == 1 ? 300px : art == 2 ? 110px : art == 3 ? 150px
+        : art == 4 ? 260px : art == 5 ? 280px : art == 6 ? 100px : 130px;
+    private property <float> aspect: art == 0 ? 0.5875 : art == 1 ? 0.375 : art == 2 ? 1.4857 : art == 3 ? 0.9286
+        : art == 4 ? 0.6546 : art == 5 ? 0.5467 : art == 6 ? 1.4033 : 1.1805;
+
+    min-width: 124px;
+    preferred-width: Math.max(art-w, 134px) + 16px;
+    max-width: Math.max(art-w, 134px) + 16px;
+    horizontal-stretch: 1;
+    border-radius: 8px;
+    background: ta.has-hover ? #1C1F24 : transparent;
+
+    VerticalLayout {
+        padding: 8px;
+        padding-bottom: 12px;
+        alignment: end;
+        spacing: 4px;
+        Rectangle {
+            height: root.aspect * Math.min(root.width - 16px, root.art-w);
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: art == 0 ? @image-url("wireframes/blade-muted.svg")
+                    : art == 1 ? @image-url("wireframes/g512-muted.svg")
+                    : art == 2 ? @image-url("wireframes/g502-muted.svg")
+                    : art == 3 ? @image-url("wireframes/g933-muted.svg")
+                    : art == 4 ? @image-url("wireframes/generic-laptop-muted.svg")
+                    : art == 5 ? @image-url("wireframes/generic-keyboard-muted.svg")
+                    : art == 6 ? @image-url("wireframes/generic-mouse-muted.svg")
+                    : @image-url("wireframes/generic-headset-muted.svg");
+                image-fit: contain;
+                image-rendering: smooth;
+            }
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: art == 0 ? @image-url("wireframes/blade-accent.svg")
+                    : art == 1 ? @image-url("wireframes/g512-accent.svg")
+                    : art == 2 ? @image-url("wireframes/g502-accent.svg")
+                    : art == 3 ? @image-url("wireframes/g933-accent.svg")
+                    : art == 4 ? @image-url("wireframes/generic-laptop-accent.svg")
+                    : art == 5 ? @image-url("wireframes/generic-keyboard-accent.svg")
+                    : art == 6 ? @image-url("wireframes/generic-mouse-accent.svg")
+                    : @image-url("wireframes/generic-headset-accent.svg");
+                image-fit: contain;
+                opacity: selected || ta.has-hover ? 1.0 : 0.0;
+            }
+        }
+        Rectangle { height: 6px; }
+        Text {
+            text: label;
+            color: selected ? Palette.accent-hi : Palette.text;
+            font-size: 12.5px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: meta;
+            color: selected ? Palette.accent : Palette.dim;
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component EmptyState inherits Rectangle {
+    in property <string> hint;
+    callback refresh;
+    VerticalLayout {
+        alignment: center;
+        spacing: 6px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                Rectangle {
+                    x: 3px; y: 5px; width: 28px; height: 18px;
+                    border-width: 1.4px; border-color: Palette.dim; border-radius: 2px;
+                }
+                Rectangle { x: 10px; y: 27px; width: 14px; height: 1.4px; background: Palette.dim; }
+                Rectangle { x: 16.3px; y: 23px; width: 1.4px; height: 4px; background: Palette.dim; }
+            }
+        }
+        Rectangle { height: 4px; }
+        Text {
+            text: "No supported devices connected";
+            color: Palette.text;
+            font-size: 15px;
+            font-weight: 500;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                text: root.hint;
+                color: Palette.dim;
+                font-size: 12px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: 400px;
+                min-width: 200px;
+            }
+        }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            alignment: center;
+            Button { label: "Refresh"; clicked => { root.refresh(); } }
+        }
+    }
+}
+
+component RailItem inherits Rectangle {
+    in property <UiRailDevice> item;
+    in property <bool> selected;
+    callback clicked;
+    height: 46px;
+    border-radius: 6px;
+    background: selected || ta.has-hover ? Palette.bg2 : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Glyph { kind: item.glyph; tint: selected ? Palette.accent : Palette.dim; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: item.name;
+                color: Palette.text;
+                font-size: 12.5px;
+                overflow: elide;
+            }
+            Text {
+                text: item.meta;
+                color: Palette.dim;
+                font-size: 10.5px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: item.battery;
+            color: Palette.muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle {
+        x: 0;
+        width: selected ? 2px : 0px;
+        height: 20px;
+        y: (parent.height - self.height) / 2;
+        background: Palette.accent;
+        border-radius: 1px;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <bool> show-title: true;
+    background: Palette.panel;
+    border-width: 1px;
+    border-color: Palette.line;
+    border-radius: 8px;
+
+    VerticalLayout {
+        if show-title : HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            height: 42px;
+            Text {
+                text: title;
+                color: Palette.text;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        if show-title : Rectangle { height: 1px; background: Palette.line; }
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 2px;
+            padding-bottom: 8px;
+            @children
+        }
+    }
+}
+
+component PageHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> extra;
+    height: inner.preferred-height;
+    inner := VerticalLayout {
+        spacing: 3px;
+        Text { text: title; color: Palette.text; font-size: 19px; font-weight: 600; }
+        Text { text: subtitle; color: Palette.muted; font-size: 12px; overflow: elide; }
+        if extra != "" : Text { text: extra; color: Palette.dim; font-size: 11px; overflow: elide; }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+
+component HomeView inherits Rectangle {
+    in property <[UiStageDevice]> devices;
+    in property <bool> empty;
+    in property <string> hint;
+    in property <int> selected-device: -1;
+    callback refresh;
+    callback open-device(int);
+
+    ScrollView {
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 24px;
+            spacing: 14px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 16px;
+                PageHeader {
+                    horizontal-stretch: 1;
+                    title: "Devices";
+                    subtitle: empty ? "No supported devices connected"
+                        : devices.length == 1 ? "1 supported device connected"
+                        : "\{devices.length} supported devices connected";
+                }
+                VerticalLayout {
+                    alignment: start;
+                    Button { label: "Rescan"; clicked => { root.refresh(); } }
+                }
+            }
+
+            if !empty : HorizontalLayout {
+                height: 300px;
+                alignment: center;
+                spacing: 14px;
+                for stage in devices : StageDevice {
+                    index: stage.index;
+                    label: stage.name;
+                    meta: stage.meta;
+                    art: stage.art;
+                    selected: root.selected-device == stage.index;
+                    clicked => { root.open-device(stage.index); }
+                }
+            }
+            if !empty : Rectangle { height: 1px; background: Palette.line; }
+            if !empty : Text {
+                text: "Click a device to configure it.";
+                color: Palette.dim;
+                font-size: 11.5px;
+            }
+            if empty : EmptyState {
+                height: 340px;
+                hint: root.hint;
+                refresh => { root.refresh(); }
+            }
+        }
+    }
+}
+
+component DeviceView inherits Rectangle {
+    in property <string> device-name;
+    in property <string> device-meta;
+    in property <string> device-pill;
+    in property <string> device-conflict;
+    in property <string> device-note;
+    in property <string> device-error;
+    in property <int> device-glyph;
+    in property <[UiPanel]> panels;
+    in property <[UiBlock]> blocks;
+    in property <[UiZone]> zones;
+    in property <[UiCellRow]> cell-rows;
+    callback back;
+    callback refresh;
+    callback apply(int, string);
+
+    private property <bool> single: root.width < 640px;
+
+    ScrollView {
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 18px;
+            padding-bottom: 24px;
+            spacing: 14px;
+            alignment: start;
+
+            HorizontalLayout {
+                alignment: start;
+                LinkButton { width: 70px; label: "‹  Devices"; clicked => { root.back(); } }
+            }
+
+            HorizontalLayout {
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Palette.line2;
+                        Glyph {
+                            kind: device-glyph;
+                            tint: Palette.muted;
+                            width: 22px;
+                            height: 22px;
+                            x: 8px;
+                            y: 8px;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: device-name; color: Palette.text; font-size: 17px; font-weight: 600; overflow: elide; }
+                    Text { text: device-meta; color: Palette.dim; font-size: 11px; overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: pill-row.preferred-width;
+                        height: 22px;
+                        border-radius: 11px;
+                        border-width: 1px;
+                        border-color: Palette.line2;
+                        pill-row := HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 5px; height: 5px; border-radius: 3px; background: Palette.ok; }
+                            }
+                            Text { text: device-pill; color: Palette.muted; font-size: 10.5px; vertical-alignment: center; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button { label: "Rescan"; clicked => { root.refresh(); } }
+                }
+            }
+
+            if device-error != "" : Banner {
+                message: device-error;
+                tone: Palette.danger;
+                fill: #241214;
+                edge: #5A2226;
+            }
+            if device-note != "" : Banner { message: device-note; }
+            if device-conflict != "" : Banner {
+                mark: "!";
+                message: "\{device-conflict} is running. It can overwrite these settings. Quit it, then rescan.";
+                tone: #E7D7AE;
+                fill: #241F12;
+                edge: #5A4A22;
+                action: "Rescan";
+                activated => { root.refresh(); }
+            }
+
+            GridLayout {
+                spacing: 12px;
+                for p in panels : PanelCard {
+                    row: root.single ? p.index : p.row;
+                    col: root.single ? 0 : p.col;
+                    colspan: root.single ? 1 : p.span;
+                    panel: p;
+                    blocks: blocks;
+                    zones: zones;
+                    cell-rows: cell-rows;
+                    commit(setting, value) => { root.apply(setting, value); }
+                }
+            }
+        }
+    }
+}
+
+component SettingsView inherits Rectangle {
+    in property <bool> start-minimized;
+    in property <bool> close-to-tray;
+    in property <bool> check-updates;
+    in property <bool> auto-update;
+    in property <string> status;
+    in property <bool> status-error;
+    in property <string> config-path;
+    callback set-app-toggle(string, bool);
+    callback export-settings;
+    callback reset-settings;
+
+    ScrollView {
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 24px;
+            spacing: 14px;
+            alignment: start;
+            PageHeader {
+                title: "Settings";
+                subtitle: "Stored in config.toml and applied to this installation.";
+            }
+
+            VerticalLayout {
+                max-width: 820px;
+                spacing: 12px;
+                Card {
+                    title: "Application";
+                    ToggleRow {
+                        divider: false;
+                        label: "Start minimized";
+                        on: root.start-minimized;
+                        toggled(value) => { root.set-app-toggle("start_minimized", value); }
+                    }
+                    ToggleRow {
+                        label: "Close button hides the window";
+                        on: root.close-to-tray;
+                        toggled(value) => { root.set-app-toggle("close_to_tray", value); }
+                    }
+                    ToggleRow {
+                        label: "Check the module repository for updates";
+                        on: root.check-updates;
+                        toggled(value) => { root.set-app-toggle("check_module_updates", value); }
+                    }
+                    ToggleRow {
+                        label: "Install module updates automatically";
+                        on: root.auto-update;
+                        toggled(value) => { root.set-app-toggle("module_auto_update", value); }
+                    }
+                }
+
+                Card {
+                    title: "Settings data";
+                    ReadoutRow { divider: false; label: "Config file"; value: root.config-path; }
+                    Rectangle {
+                        height: 46px;
+                        Divider { y: 0; }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Text { text: "Export a TOML bundle of app settings and device state"; color: Palette.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                            VerticalLayout { alignment: center; Button { label: "Export settings…"; primary: true; clicked => { root.export-settings(); } } }
+                        }
+                    }
+                    Rectangle {
+                        height: 46px;
+                        Divider { y: 0; }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Text { text: "Reset every setting in config.toml to its default"; color: Palette.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                            VerticalLayout { alignment: center; Button { label: "Reset to defaults"; ghost: true; clicked => { root.reset-settings(); } } }
+                        }
+                    }
+                    if root.status != "" : Rectangle {
+                        height: 34px;
+                        Divider { y: 0; }
+                        Text {
+                            text: root.status;
+                            color: root.status-error ? Palette.danger : Palette.muted;
+                            font-size: 11.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+                Text {
+                    text: "Export writes charlotte-settings-<YYYY-MM-DD>.toml into the config directory. Unknown keys are preserved.";
+                    color: Palette.dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+component ModuleRow inherits Rectangle {
+    in property <UiModule> module;
+    in property <bool> first;
+    height: first ? 56px : 57px;
+    if !first : Divider { y: 0; }
+    VerticalLayout {
+        padding-top: first ? 10px : 11px;
+        padding-bottom: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: module.name; color: Palette.text; font-size: 12.5px; font-weight: 500; vertical-alignment: center; }
+            Text { text: "\{module.version} · abi \{module.abi}"; color: Palette.dim; font-size: 11px; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: module.devices; color: Palette.muted; font-size: 11px; vertical-alignment: center; }
+            Text {
+                text: module.status;
+                color: module.ok ? Palette.ok : Palette.danger;
+                font-size: 11px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                min-width: 70px;
+                max-width: 220px;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: (module.provenance == "—" || module.provenance == "" ? "" : "\{module.provenance} · ") + "\{module.os} · \{module.path}";
+            color: Palette.dim;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+}
+
+component ModulesView inherits Rectangle {
+    in property <[UiModule]> modules;
+    in property <string> status-line;
+    in property <string> hint;
+
+    ScrollView {
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 24px;
+            spacing: 14px;
+            alignment: start;
+            PageHeader {
+                title: "Modules";
+                subtitle: "Clean-room device implementations found in the module search paths.";
+                extra: status-line;
+            }
+
+            VerticalLayout {
+                max-width: 820px;
+                if modules.length == 0 : Card {
+                    show-title: false;
+                    Rectangle {
+                        height: 96px;
+                        Text {
+                            text: "No modules found";
+                            y: 28px;
+                            height: 18px;
+                            color: Palette.text;
+                            font-size: 13px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.hint;
+                            y: 50px;
+                            height: 32px;
+                            color: Palette.dim;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if modules.length > 0 : Card {
+                    show-title: false;
+                    for m[i] in modules : ModuleRow { module: m; first: i == 0; }
+                }
+            }
+        }
+    }
+}
+
+component AboutView inherits Rectangle {
+    in property <string> version;
+    in property <string> config-path;
+    in property <string> modules-path;
+    in property <string> build;
+
+    ScrollView {
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 20px;
+            padding-bottom: 24px;
+            spacing: 14px;
+            alignment: start;
+            PageHeader { title: "About"; subtitle: "Charlotte \{version} · MIT"; }
+            VerticalLayout {
+                max-width: 820px;
+                Card {
+                    show-title: false;
+                    HorizontalLayout {
+                        padding-top: 12px;
+                        padding-bottom: 8px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            alignment: start;
+                            Image { width: 36px; height: 36px; source: @image-url("logo.svg"); }
+                        }
+                        Text {
+                            text: "A vendor-neutral replacement for Synapse and G HUB. No account, no telemetry, no vendor services. Device support lives in modules.";
+                            color: Palette.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle { height: 6px; }
+                    ReadoutRow { label: "Version"; value: root.version; }
+                    ReadoutRow { label: "Config file"; value: root.config-path; }
+                    ReadoutRow { label: "User module directory"; value: root.modules-path; }
+                    ReadoutRow { label: "Build target"; value: root.build; }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
+
+export component AppWindow inherits Window {
+    title: "Charlotte";
+    icon: @image-url("logo.svg");
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 960px;
+    min-height: 600px;
+    background: Palette.bg;
+
+    in-out property <int> view: 0;
+    in-out property <int> device-index: -1;
+    in-out property <bool> empty-state: false;
+    in-out property <string> empty-hint: "";
+    in-out property <string> device-name: "";
+    in-out property <string> device-meta: "";
+    in-out property <string> device-pill: "Connected";
+    in-out property <string> device-conflict: "";
+    in-out property <string> device-note: "";
+    in-out property <string> device-error: "";
+    in-out property <int> device-glyph: 0;
+
+    in-out property <bool> start-minimized: true;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> check-module-updates: true;
+    in-out property <bool> module-auto-update: false;
+    in-out property <string> settings-status: "";
+    in-out property <bool> settings-status-error: false;
+    in-out property <string> settings-config-path: "";
+
+    in-out property <string> about-version: "";
+    in-out property <string> about-config: "";
+    in-out property <string> about-modules: "";
+    in-out property <string> about-build: "";
+
+    in-out property <[UiStageDevice]> stage-devices;
+    in-out property <[UiRailDevice]> rail-devices;
+    in-out property <[UiPanel]> panels;
+    in-out property <[UiBlock]> blocks;
+    in-out property <[UiZone]> zones;
+    in-out property <[UiCellRow]> cell-rows;
+    in-out property <[UiModule]> modules;
+    in-out property <string> module-status: "";
+
+    callback nav(int);
+    callback open-device(int);
+    callback back();
+    callback refresh();
+    callback apply-setting(int, int, string);
+    callback export-settings();
+    callback set-app-toggle(string, bool);
+    callback reset-settings();
+
+    // Below this width the nav shrinks to icons and the rail narrows.
+    private property <bool> compact: root.width < 1180px;
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        // title bar
+        Rectangle {
+            height: 44px;
+            background: Palette.bg1;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Palette.line; }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 16px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Image { width: 22px; height: 22px; source: @image-url("logo.svg"); }
+                }
+                Text { text: "Charlotte"; color: Palette.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                Text { text: root.about-version; color: Palette.dim; font-size: 11px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Palette.ok; }
+                }
+                Text {
+                    text: rail-devices.length == 1 ? "1 device" : "\{rail-devices.length} devices";
+                    color: Palette.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            // nav rail
+            Rectangle {
+                width: root.compact ? 64px : 200px;
+                background: Palette.bg1;
+                Rectangle { x: parent.width - 1px; width: 1px; height: parent.height; background: Palette.line; }
+                VerticalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    padding-left: 8px;
+                    padding-right: 9px;
+                    spacing: 2px;
+                    NavButton { compact: root.compact; label: "Devices"; icon-kind: 0; selected: root.view == 0 || root.view == 4; clicked => { root.nav(0); } }
+                    NavButton { compact: root.compact; label: "Settings"; icon-kind: 1; selected: root.view == 1; clicked => { root.nav(1); } }
+                    NavButton { compact: root.compact; label: "Modules"; icon-kind: 2; selected: root.view == 2; clicked => { root.nav(2); } }
+                    NavButton { compact: root.compact; label: "About"; icon-kind: 3; selected: root.view == 3; clicked => { root.nav(3); } }
+                    Rectangle { vertical-stretch: 1; }
+                    if !root.compact : HorizontalLayout {
+                        padding-left: 10px;
+                        Text {
+                            text: "\{root.about-version} · core ABI 1";
+                            color: Palette.dim;
+                            font-size: 11px;
+                        }
+                    }
+                }
+            }
+
+            // content
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 640px;
+                background: Palette.bg;
+                if view == 0 : HomeView {
+                    devices: stage-devices;
+                    empty: empty-state;
+                    hint: empty-hint;
+                    selected-device: device-index;
+                    refresh => { root.refresh(); }
+                    open-device(index) => { root.open-device(index); }
+                }
+                if view == 1 : SettingsView {
+                    start-minimized: root.start-minimized;
+                    close-to-tray: root.close-to-tray;
+                    check-updates: root.check-module-updates;
+                    auto-update: root.module-auto-update;
+                    status: root.settings-status;
+                    status-error: root.settings-status-error;
+                    config-path: root.settings-config-path;
+                    set-app-toggle(name, value) => { root.set-app-toggle(name, value); }
+                    export-settings => { root.export-settings(); }
+                    reset-settings => { root.reset-settings(); }
+                }
+                if view == 2 : ModulesView {
+                    modules: modules;
+                    status-line: module-status;
+                    hint: empty-hint;
+                }
+                if view == 3 : AboutView {
+                    version: root.about-version;
+                    config-path: root.about-config;
+                    modules-path: root.about-modules;
+                    build: root.about-build;
+                }
+                if view == 4 : DeviceView {
+                    device-name: device-name;
+                    device-meta: device-meta;
+                    device-pill: device-pill;
+                    device-conflict: device-conflict;
+                    device-note: device-note;
+                    device-error: device-error;
+                    device-glyph: device-glyph;
+                    panels: panels;
+                    blocks: blocks;
+                    zones: zones;
+                    cell-rows: cell-rows;
+                    back => { root.back(); }
+                    refresh => { root.refresh(); }
+                    apply(setting, value) => { root.apply-setting(root.device-index, setting, value); }
+                }
+            }
+
+            // connected-device rail
+            Rectangle {
+                width: root.compact ? 240px : 272px;
+                background: Palette.bg1;
+                Rectangle { x: 0; width: 1px; height: parent.height; background: Palette.line; }
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding-top: 14px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-bottom: 8px;
+                        Text { text: "CONNECTED"; color: Palette.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                        Text { text: "\{rail-devices.length}"; color: Palette.dim; font-size: 11px; }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 2px;
+                            if rail-devices.length == 0 : HorizontalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: "Nothing on the bus yet.";
+                                    color: Palette.dim;
+                                    font-size: 12px;
+                                }
+                            }
+                            for item in rail-devices : RailItem {
+                                item: item;
+                                selected: root.view == 4 && root.device-index == item.index;
+                                clicked => { root.open-device(item.index); }
+                            }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Palette.line; }
+                    VerticalLayout {
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        Text {
+                            text: "Devices reported by the loaded modules, with battery where the module reports it.";
+                            color: Palette.dim;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

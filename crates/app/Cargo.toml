@@ -1,0 +1,37 @@
+[package]
+name = "charlotte-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "charlotte"
+path = "src/main.rs"
+
+# Slint feature choice: winit window + OpenGL femtovg renderer (SVG-capable)
+# with the software renderer linked as a runtime fallback. compat-1-2 keeps the
+# syntax compatible with the current 1.x line. If a platform cannot create a GL
+# context, set SLINT_BACKEND=winit-software and the software renderer takes over
+# without a rebuild.
+[dependencies]
+charlotte-core = { path = "../core" }
+charlotte-device-core = { path = "../device-core" }
+charlotte-engine = { path = "../engine" }
+charlotte-module-host = { path = "../module-host" }
+charlotte-platform = { path = "../platform" }
+serde_json = { workspace = true }
+toml = { workspace = true }
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "compat-1-2",
+    "image-default-formats",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+slint-build = "1.19"

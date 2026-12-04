@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <defs>
+    <linearGradient id="hair" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F6D27A"/>
+      <stop offset="1" stop-color="#D9A441"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#16181C"/>
+  <!-- razor-cut bob: angular crown, ends sharpened to points at the jaw -->
+  <path d="M12 52 L15 26 C16 15 23 8 32 8 C41 8 48 15 49 26 L52 52 L44 44 L32 50 L20 44 Z" fill="url(#hair)"/>
+  <!-- face as negative space under a blunt fringe -->
+  <path d="M21 25 H43 L42 38 C41 44 37 47 32 47 C27 47 23 44 22 38 Z" fill="#16181C"/>
+  <!-- razor-blade hair clip, pinned on her right -->
+  <g transform="translate(41 18.5) rotate(-25) scale(0.48)">
+    <path d="M-11 -5 H11 V-1.6 L9 0 L11 1.6 V5 H-11 V1.6 L-9 0 L-11 -1.6 Z" fill="#D8DDE3" stroke="#16181C" stroke-width="1.4"/>
+    <path d="M-6 -1.1 H6 V1.1 H-6 Z" fill="#16181C"/>
+    <rect x="-11" y="-5" width="22" height="1.1" fill="#6B7480"/>
+    <rect x="-11" y="3.9" width="22" height="1.1" fill="#6B7480"/>
+    <circle cx="0" cy="0" r="1.6" fill="#E5484D"/>
+  </g>
+</svg>
