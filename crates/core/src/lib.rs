@@ -91,6 +91,8 @@ USAGE:
   charlotte --dump-vm                            print the UI view model
   charlotte --set <module-id>/<device-id> <key>=<value>
   charlotte --probe [--path /dev/hidrawN] [--json] [--feature 0x1004]
+  charlotte --permissions                           show HID access per device
+  charlotte --install-udev [--dry-run]              install the Linux hidraw rule
   charlotte --help
 
 Discovery: system, user data, ./modules, then CHARLOTTE_MODULE_PATH (highest).
@@ -99,7 +101,8 @@ Discovery: system, user data, ./modules, then CHARLOTTE_MODULE_PATH (highest).
 EXIT CODES:
   0  ok
   1  usage
-  2  module or protocol failure",
+  2  module or protocol failure
+  3  a permission step is needed",
         version = env!("CARGO_PKG_VERSION")
     )
 }
@@ -138,8 +141,164 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
             set(&discovery, &rest[1], &rest[2])
         }
         Some("--probe") => probe::run(&rest[1..]),
+        Some("--permissions") => {
+            if rest.len() != 1 {
+                return usage_error("--permissions takes no arguments");
+            }
+            permissions_report()
+        }
+        Some("--install-udev") => install_udev(&rest[1..]),
         Some(other) => usage_error(&format!("unknown option {other}")),
     }
+}
+
+/// Exit code for "the user must grant a permission".
+pub const EXIT_NEEDS_ROOT: i32 = 3;
+
+/// Linux udev rule installed by [`install_udev`].
+pub const UDEV_RULE_PATH: &str = "/etc/udev/rules.d/60-charlotte.rules";
+
+fn permissions_report() -> i32 {
+    let nodes = match charlotte_platform::permissions::scan() {
+        Ok(nodes) => nodes,
+        Err(error) => {
+            eprintln!("charlotte: cannot inspect hidraw permissions: {error}");
+            return EXIT_FAILURE;
+        }
+    };
+    if nodes.is_empty() {
+        println!("no hidraw nodes found (are the devices plugged in?)");
+        return EXIT_OK;
+    }
+    let mut relevant = 0usize;
+    let mut blocked = 0usize;
+    for node in &nodes {
+        if node.vendor != charlotte_platform::permissions::LOGITECH_VENDOR
+            && node.vendor != charlotte_platform::permissions::RAZER_VENDOR
+        {
+            continue;
+        }
+        relevant += 1;
+        if !node.accessible {
+            blocked += 1;
+        }
+        println!(
+            "{:<16} {:04x}:{:04x}  {:<40} {}",
+            node.node,
+            node.vendor,
+            node.product,
+            node.name,
+            if node.accessible { "ok" } else { "permission denied" }
+        );
+    }
+    if relevant == 0 {
+        println!("no Logitech or Razer hidraw nodes found");
+        return EXIT_OK;
+    }
+    if blocked == 0 {
+        return EXIT_OK;
+    }
+    eprintln!(
+        "\n{blocked} device(s) need access. Run `charlotte --install-udev` (asks once via polkit)\n\
+         or install {} manually and re-plug the device.",
+        UDEV_RULE_PATH
+    );
+    EXIT_NEEDS_ROOT
+}
+
+fn install_udev(args: &[String]) -> i32 {
+    let dry_run = args.iter().any(|arg| arg == "--dry-run");
+    let apply = args.iter().any(|arg| arg == "--apply");
+    if args.iter().any(|arg| arg != "--dry-run" && arg != "--apply") {
+        return usage_error("--install-udev only accepts --dry-run");
+    }
+    let rule = charlotte_platform::permissions::udev_rule_snippet(&["046d", "1532"]);
+    if dry_run {
+        print!("{rule}");
+        return EXIT_OK;
+    }
+
+    let root = std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim() == "0")
+        .unwrap_or(false);
+
+    if root || apply {
+        if !root {
+            eprintln!("charlotte: --apply must run as root");
+            return EXIT_NEEDS_ROOT;
+        }
+        if let Err(error) = std::fs::write(UDEV_RULE_PATH, rule) {
+            eprintln!("charlotte: cannot write {UDEV_RULE_PATH}: {error}");
+            return EXIT_FAILURE;
+        }
+        for args in [
+            ["control", "--reload-rules"].as_slice(),
+            ["trigger", "--subsystem-match=hidraw"].as_slice(),
+        ] {
+            match std::process::Command::new("udevadm").args(args).status() {
+                Ok(status) if status.success() => {}
+                Ok(status) => {
+                    eprintln!("charlotte: udevadm exited with {status}");
+                    return EXIT_FAILURE;
+                }
+                Err(error) => {
+                    eprintln!("charlotte: cannot run udevadm: {error}");
+                    return EXIT_FAILURE;
+                }
+            }
+        }
+        println!("installed {UDEV_RULE_PATH}");
+        println!("re-plug the device, then run `charlotte --permissions`");
+        return EXIT_OK;
+    }
+
+    if command_exists("pkexec") {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                eprintln!("charlotte: cannot locate this executable: {error}");
+                return EXIT_FAILURE;
+            }
+        };
+        match std::process::Command::new("pkexec")
+            .arg(exe)
+            .arg("--install-udev")
+            .arg("--apply")
+            .status()
+        {
+            Ok(status) if status.success() => {
+                println!("installed {UDEV_RULE_PATH}");
+                return EXIT_OK;
+            }
+            Ok(status) => {
+                eprintln!("charlotte: polkit helper exited with {status}");
+                return EXIT_NEEDS_ROOT;
+            }
+            Err(error) => eprintln!("charlotte: cannot run pkexec: {error}"),
+        }
+    }
+
+    eprintln!("charlotte: this needs root once. Run:");
+    eprintln!("  sudo install -Dm644 /dev/stdin {UDEV_RULE_PATH} <<'EOF'");
+    eprint!("{rule}");
+    eprintln!("EOF");
+    eprintln!("  sudo udevadm control --reload-rules");
+    eprintln!("  sudo udevadm trigger --subsystem-match=hidraw");
+    EXIT_NEEDS_ROOT
+}
+
+fn command_exists(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(name))
+                .any(|candidate| candidate.is_file())
+        })
+        .unwrap_or(false)
 }
 
 fn usage_error(message: &str) -> i32 {
