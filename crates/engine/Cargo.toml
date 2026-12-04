@@ -1,0 +1,13 @@
+[package]
+name = "charlotte-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+charlotte-device-core = { path = "../device-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]

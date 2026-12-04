@@ -1,0 +1,9 @@
+[package]
+name = "charlotte-hidpp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+charlotte-codecs = { path = "../codecs" }
+charlotte-hid = { path = "../hid" }
