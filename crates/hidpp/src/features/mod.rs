@@ -1,0 +1,32 @@
+//! Feature wrappers for HID++ 2.0.
+//!
+//! Each module owns one feature id and its payload layout. Functions take a
+//! [`crate::Device`] so they can resolve the feature and send requests, but the
+//! parse/encode helpers are free functions that take plain byte slices. That
+//! keeps every layout testable without hardware.
+
+pub mod battery;
+pub mod controls;
+pub mod dpi;
+pub mod firmware;
+pub mod legacy_led;
+pub mod lighting;
+pub mod name;
+pub mod report_rate;
+
+/// `DEVICE_FW_VERSION`.
+pub const FEATURE_FIRMWARE: u16 = 0x0003;
+/// `DEVICE_NAME`.
+pub const FEATURE_NAME: u16 = 0x0005;
+/// `UNIFIED_BATTERY`.
+pub const FEATURE_BATTERY: u16 = 0x1004;
+/// `LED_CONTROL` (legacy, monochrome).
+pub const FEATURE_LEGACY_LED: u16 = 0x1300;
+/// `REPORT_RATE`.
+pub const FEATURE_REPORT_RATE: u16 = 0x1814;
+/// `REPROG_CONTROLS_V4`.
+pub const FEATURE_CONTROLS: u16 = 0x1b04;
+/// `ADJUSTABLE_DPI`.
+pub const FEATURE_DPI: u16 = 0x2201;
+/// `COLOR_LED_EFFECTS`.
+pub const FEATURE_LED_EFFECTS: u16 = 0x8070;

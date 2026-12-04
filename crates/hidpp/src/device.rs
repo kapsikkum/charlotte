@@ -1,0 +1,271 @@
+//! Device handle, index detection, and feature resolution.
+//!
+//! A [`Device`] owns one transport and one HID++ device index. Every feature
+//! access goes through `IRoot.getFeature` (feature `0x0000`, function `0`) once;
+//! the resulting feature index is cached for the life of the handle.
+
+use std::collections::BTreeMap;
+
+use charlotte_codecs::hidpp::{Report, DEVICE_INDEX_RECEIVER, FEATURE_INDEX_ERROR};
+
+use crate::features;
+use crate::HidppError;
+use crate::HidppTransport;
+
+/// Feature id of `IRoot`.
+pub const FEATURE_ROOT: u16 = 0x0000;
+
+/// Default timeout for one feature request, in milliseconds.
+pub const FEATURE_TIMEOUT_MS: i32 = 1000;
+
+/// Timeout used for the root ping during index detection, in milliseconds.
+pub const PING_TIMEOUT_MS: i32 = 250;
+
+/// One resolved HID++ 2.0 feature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeatureInfo {
+    /// Feature index on this device, used in byte 2 of every report.
+    pub index: u8,
+    /// Feature type/flags byte from `getFeature`.
+    pub kind: u8,
+    /// Feature version byte from `getFeature`.
+    pub version: u8,
+}
+
+/// An open HID++ 2.0 device.
+#[derive(Debug)]
+pub struct Device<T: HidppTransport> {
+    transport: T,
+    index: u8,
+    features: BTreeMap<u16, Option<FeatureInfo>>,
+    software_id: u8,
+    timeout_ms: i32,
+}
+
+impl<T: HidppTransport> Device<T> {
+    /// Detect the device index with a root ping and wrap `transport`.
+    ///
+    /// Directly attached devices answer at `0x00`; receiver-routed devices
+    /// answer at `0xff`. The first index that answers wins.
+    pub fn new(transport: T) -> Result<Self, HidppError> {
+        let mut device = Self::at(transport, 0x00);
+        let mut first_error = None;
+        for index in [0x00u8, DEVICE_INDEX_RECEIVER] {
+            device.index = index;
+            device.features.clear();
+            match device.ping() {
+                Ok(_) => return Ok(device),
+                Err(HidppError::PermissionDenied) => return Err(HidppError::PermissionDenied),
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+
+        Err(first_error.unwrap_or(HidppError::NoReply))
+    }
+
+    /// Wrap a transport with a known device index, skipping detection.
+    ///
+    /// Used by tests and by callers that already know the index from a receiver
+    /// enumeration.
+    pub fn at(transport: T, index: u8) -> Self {
+        Self {
+            transport,
+            index,
+            features: BTreeMap::new(),
+            software_id: 1,
+            timeout_ms: FEATURE_TIMEOUT_MS,
+        }
+    }
+
+    /// The device index used in byte 1 of every report.
+    pub const fn index(&self) -> u8 {
+        self.index
+    }
+
+    /// Override the per-request timeout.
+    pub fn set_timeout_ms(&mut self, timeout_ms: i32) {
+        self.timeout_ms = timeout_ms;
+    }
+
+    /// Root ping (`IRoot` feature 0, function 1).
+    ///
+    /// Returns the protocol version as `(major, minor)`.
+    pub fn ping(&mut self) -> Result<(u8, u8), HidppError> {
+        let software_id = self.next_software_id();
+        let mark = software_id.wrapping_mul(37).wrapping_add(0x5a);
+        let report = Report::new(
+            self.index,
+            FEATURE_ROOT as u8,
+            0x01,
+            software_id,
+            [0x00, 0x00, mark],
+        )
+        .map_err(|_| HidppError::Short)?;
+        let reply = self
+            .transport
+            .request(&report.encode(), PING_TIMEOUT_MS)?;
+        let reply = Report::parse(&reply).map_err(|_| HidppError::Short)?;
+        if reply.feature_index() != 0 || reply.params().len() < 3 || reply.params()[2] != mark {
+            return Err(HidppError::NoReply);
+        }
+        Ok((reply.params()[0], reply.params()[1]))
+    }
+
+    /// Resolve a feature id through `IRoot.getFeature`, caching the answer.
+    ///
+    /// A feature that answers with index `0`, an error reply, or no reply is
+    /// absent. Absence is cached too: HID++ feature maps are static for a
+    /// connected device.
+    pub fn feature(&mut self, feature_id: u16) -> Option<FeatureInfo> {
+        if let Some(cached) = self.features.get(&feature_id) {
+            return *cached;
+        }
+        let resolved = self.resolve_uncached(feature_id);
+        self.features.insert(feature_id, resolved);
+        resolved
+    }
+
+    fn resolve_uncached(&mut self, feature_id: u16) -> Option<FeatureInfo> {
+        let params = [(feature_id >> 8) as u8, feature_id as u8];
+        let reply = self.call_index(FEATURE_ROOT as u8, 0, &params).ok()?;
+        if reply.len() < 3 {
+            return None;
+        }
+        if reply[0] == 0 {
+            return None;
+        }
+        Some(FeatureInfo {
+            index: reply[0],
+            kind: reply[1],
+            version: reply[2],
+        })
+    }
+
+    /// Call a function on an already-resolved feature index.
+    ///
+    /// Most callers use [`Device::call`]. This variant is public for diagnostics
+    /// and tests that need to see the raw error code without feature resolution
+    /// hiding it as `Unsupported`.
+    pub fn call_index(
+        &mut self,
+        feature_index: u8,
+        function: u8,
+        params: &[u8],
+    ) -> Result<Vec<u8>, HidppError> {
+        let software_id = self.next_software_id();
+        let report = Report::new(self.index, feature_index, function, software_id, params)
+            .map_err(|_| HidppError::Short)?;
+        let reply = self.transport.request(&report.encode(), self.timeout_ms)?;
+        let reply = Report::parse(&reply).map_err(|_| HidppError::Short)?;
+        if reply.device_index() != self.index {
+            return Err(HidppError::NoReply);
+        }
+        if reply.feature_index() == FEATURE_INDEX_ERROR {
+            let code = reply.params().get(2).copied().ok_or(HidppError::Short)?;
+            return Err(HidppError::from_protocol_byte(code));
+        }
+        if reply.feature_index() != feature_index {
+            return Err(HidppError::Short);
+        }
+        Ok(reply.params().to_vec())
+    }
+
+    /// Call a function on a feature id, resolving it first.
+    ///
+    /// Returns [`HidppError::Unsupported`] when the feature does not exist.
+    pub fn call(
+        &mut self,
+        feature_id: u16,
+        function: u8,
+        params: &[u8],
+    ) -> Result<Vec<u8>, HidppError> {
+        let feature = self.feature(feature_id).ok_or(HidppError::Unsupported)?;
+        self.call_index(feature.index, function, params)
+    }
+
+    fn next_software_id(&mut self) -> u8 {
+        let id = self.software_id;
+        self.software_id = if self.software_id >= 0x0f {
+            1
+        } else {
+            self.software_id + 1
+        };
+        id
+    }
+
+    // Typed feature accessors. Each one resolves its feature on first use and
+    // returns `Unsupported` when the device does not have it.
+
+    /// Firmware entities (`0x0003`).
+    pub fn firmware(&mut self) -> Result<Vec<features::firmware::FirmwareEntity>, HidppError> {
+        features::firmware::read(self)
+    }
+
+    /// Device name (`0x0005`), empty when the device reports none.
+    pub fn name(&mut self) -> Result<String, HidppError> {
+        features::name::read(self)
+    }
+
+    /// Unified battery state (`0x1004`).
+    pub fn battery(&mut self) -> Result<features::battery::BatteryStatus, HidppError> {
+        features::battery::read(self)
+    }
+
+    /// Current report rate in Hz (`0x1814`, function 1).
+    pub fn report_rate(&mut self) -> Result<u16, HidppError> {
+        features::report_rate::get(self)
+    }
+
+    /// Supported report rates in Hz, from the get-list function when available.
+    pub fn report_rates(&mut self) -> Result<Vec<u16>, HidppError> {
+        features::report_rate::options(self)
+    }
+
+    /// Set the report rate in Hz and return what the device reads back.
+    pub fn set_report_rate(&mut self, hz: u16) -> Result<u16, HidppError> {
+        features::report_rate::set(self, hz)
+    }
+
+    /// Current sensor DPI and the range this device reports (`0x2201`).
+    pub fn dpi(&mut self) -> Result<features::dpi::DpiState, HidppError> {
+        features::dpi::read(self)
+    }
+
+    /// Set sensor 0 DPI and return what the device reads back.
+    pub fn set_dpi(&mut self, dpi: u16) -> Result<u16, HidppError> {
+        features::dpi::set(self, dpi)
+    }
+
+    /// Discovered colour-LED zones and their current effects (`0x8070`).
+    pub fn led_effects(&mut self) -> Result<features::lighting::LedState, HidppError> {
+        features::lighting::read(self)
+    }
+
+    /// Write one zone's effect and return the effect the device reads back.
+    pub fn set_led_effect(
+        &mut self,
+        zone: u8,
+        effect: &features::lighting::LedEffect,
+    ) -> Result<features::lighting::LedEffect, HidppError> {
+        features::lighting::set(self, zone, effect)
+    }
+
+    /// Legacy LED on/off state (`0x1300`).
+    pub fn legacy_led(&mut self) -> Result<bool, HidppError> {
+        features::legacy_led::get(self)
+    }
+
+    /// Set the legacy LED on/off state and return what the device reads back.
+    pub fn set_legacy_led(&mut self, on: bool) -> Result<bool, HidppError> {
+        features::legacy_led::set(self, on)
+    }
+
+    /// Reprogrammable controls (`0x1b04`), read-only.
+    pub fn controls(&mut self) -> Result<Vec<features::controls::Control>, HidppError> {
+        features::controls::read(self)
+    }
+}
