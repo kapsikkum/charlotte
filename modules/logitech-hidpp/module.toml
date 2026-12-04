@@ -1,0 +1,7 @@
+id = "logitech-hidpp"
+name = "Logitech HID++"
+version = "0.1.0"
+abi = 1
+os = ["linux", "windows"]
+arch = ["x86_64"]
+entry = "bin/logitech-hidpp"

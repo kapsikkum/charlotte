@@ -1,0 +1,18 @@
+[package]
+name = "charlotte-repo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+semver = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+tar = "0.4"
+toml = { workspace = true }
+zstd = "0.13"
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }

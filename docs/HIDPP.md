@@ -1,0 +1,253 @@
+# HID++ 2.0 support
+
+Status: implemented against public protocol references; **nothing has been
+verified on hardware yet**. This document records what the code does, which
+function numbers it uses, and which parts are inferred.
+
+Crates:
+
+- `crates/codecs/src/hidpp.rs` — report framing (short `0x10`, long `0x11`).
+- `crates/hidpp` (`charlotte-hidpp`) — transport trait, device index detection,
+  `IRoot.getFeature` resolution, feature wrappers, static descriptor table.
+- `modules/logitech-hidpp` — module protocol v1 binary (no UI).
+
+## 1. Framing and transport
+
+Every frame is built with `charlotte_codecs::hidpp::Report`:
+
+| Byte | Short `0x10` | Long `0x11` |
+|---|---|---|
+| 0 | report id | report id |
+| 1 | device index | device index |
+| 2 | feature index | feature index |
+| 3 | function (high nibble) + software id (low nibble) | same |
+| 4.. | up to 3 parameters, zero padded | up to 16 parameters, zero padded |
+
+`charlotte-hidpp::HidppTransport` is one round trip:
+
+```rust
+fn request(&mut self, report: &[u8], timeout_ms: i32) -> Result<Vec<u8>, HidppError>;
+```
+
+The implementation for `charlotte_hid::Handle` writes the framed report with
+`Handle::write`, then reads with `Handle::read_timeout` until a report with the
+same device index arrives or the timeout expires. Reports for other receiver
+slots are ignored. `timeout_ms = 0` polls once.
+
+Feature requests use a rolling software id `1..=0x0f`. A reply whose feature
+index is `0xff` is an error reply; parameter byte 2 is the HID++ error code.
+
+`HidppError` is deliberately coarse:
+
+| Variant | Meaning |
+|---|---|
+| `NoReply` | timeout, or a reply for another device |
+| `PermissionDenied` | `/dev/hidraw*` access refused |
+| `Io(String)` | lower-level transport failure |
+| `Short` | buffer too short or a payload that does not parse |
+| `Error(u8)` | device error reply, raw code preserved |
+| `Unsupported` | feature or function absent (`0x09`) |
+
+## 2. Device index and feature resolution
+
+`Device::new(transport)` sends a root ping (`feature 0x0000`, function 1,
+parameters `[0, 0, mark]`) to index `0x00`, then to `0xff`; the first reply whose
+mark byte matches wins. `0x00` is treated as a directly attached device and
+`0xff` as a receiver route. This crate does not walk receiver slots 1..6.
+
+`IRoot.getFeature` is feature `0x0000`, function 0, parameters
+`[id_hi, id_lo]`; the reply is `[feature_index, type, version]`. Resolution is
+cached per feature id, including absence. An error reply, no reply, or feature
+index 0 means the feature is absent and no setting is emitted for it.
+
+A `Device` exposes typed accessors; each resolves its feature before the first
+request and returns `Unsupported` if it is not present.
+
+## 3. Implemented features
+
+Function numbers are zero-based, as on the wire.
+
+### `0x0003` DEVICE_FW_VERSION
+
+- fn 0 `getEntityCount`: reply `[count]`.
+- fn 1 `getEntityInfo(index)`: reply
+  `[index|kind, name0, name1, name2, major, minor, build_hi, build_lo, ...]`.
+- Only kinds 0 and 1 are shown as firmware. Version text is `MM.mm`, plus
+  `.BBBBB` when the build is non-zero.
+- `device.firmware` joins entities as `"RQM 23.01.B001E, ..."`.
+
+### `0x0005` DEVICE_NAME
+
+- fn 0: reply `[length]`.
+- fn 1 `getDeviceName(offset)`: reply is the name fragment starting at `offset`.
+- Name is read in fragments, capped at 128 bytes, trailing NULs removed.
+
+### `0x1004` UNIFIED_BATTERY
+
+- Status is read from fn 1. If fn 1 fails, fn 0 is tried with the same layout and
+  validation. *The fn-0 fallback is inferred*; on the standard feature fn 0 is a
+  capability query, not a status query.
+- Reply validation: at least 3 bytes, level `0..=100`.
+- Level `0` means "unknown" and is reported as absent, matching Solaar.
+- Status byte: `0` discharging, `1` recharging, `2` almost full, `3` full,
+  `4` slow recharge, `5` invalid, `6` thermal.
+- `charging` is true for `1` and `4`. `external_power` is true for `1..=4`, so a
+  full battery on AC is on external power but not charging.
+
+### `0x1814` REPORT_RATE
+
+**Function numbers:** fn 1 get, fn 2 set. Fn 0, when it answers, is the supported
+rate bit mask.
+
+**Rate direction:** the code is the report period in milliseconds. Bit 0 / code 1
+is 1 ms = 1000 Hz; code 2 = 500 Hz, 4 = 250 Hz, 8 = 125 Hz. libratbag's
+`hidpp20.h` states this explicitly ("bit 0 equals 1ms, bit 1 2ms, ..."), and
+Solaar's `ReportRate` uses the same direction. The task brief listed
+`1/2/4/8 = 125/250/500/1000`; that order is inverted relative to the protocol and
+is **not** used here.
+
+**Caveat:** in current Solaar feature maps `0x1814` is `CHANGE_HOST`; adjustable
+report rate is `0x8060`. This module follows the brief and probes `0x1814`. If
+fn 1 does not return one of the four known rate codes, the setting is absent
+rather than exposing nonsense. A future revision should probe `0x8060` as well
+once hardware confirms which feature the G502 X / G512 answer.
+
+### `0x2201` ADJUSTABLE_DPI
+
+- fn 0 `getSensorCount`: reply `[count]`.
+- fn 1 `getSensorDpiList(sensor)`: reply starts with the sensor index, then
+  big-endian entries terminated by `0`. A value above `0xE000` is
+  `0xE000 + step`, not a DPI.
+- fn 2 `getSensorDpi(sensor)`: reply `[sensor, dpi_hi, dpi_lo, default_hi, default_lo]`.
+- fn 3 `setSensorDpi(sensor, dpi_hi, dpi_lo)`.
+- Only sensor 0 is exposed. Values are clamped to the range reported by fn 1 when
+  available, otherwise to the descriptor's nominal range; both are then snapped
+  to the device step. `apply` reads fn 2 again and returns the device's value.
+- An unknown device with no fn-1 range and no table entry gets **no** DPI setting.
+
+### `0x8070` COLOR_LED_EFFECTS
+
+**Function numbers:** fn 0 `getInfo`, fn 1 `getZoneInfo`, fn 2 `getEffectInfo`,
+fn 3 `setZoneEffect`, fn 14 `getZoneEffect`. The task brief listed info/zone/get/set
+as 1/2/3/4; those are the same operations shifted by one and do not match the
+public layout. This module uses the libratbag/Solaar numbering above.
+
+- fn 0: `[zone_count, nv_caps_u16, ext_caps_u16]`.
+- fn 1 `getZoneInfo(index)`: `[index, location_u16, effect_count, persistency]`.
+- fn 14 `getZoneEffect(index)`: `[index, mode, 10 effect bytes]`.
+- fn 3 `setZoneEffect`: long report
+  `[zone, mode, 10 effect bytes, 1]`; the trailing `1` asks the device to persist
+  to flash.
+- Effect modes written: `0x00` off, `0x01` fixed, `0x0a` breathing, `0x03`
+  cycle. Other reported modes are surfaced as `unknown` and cannot be written.
+- The feature is exposed only when `getInfo` parses, at least one zone parses,
+  and that zone's current effect parses. Zones that fail are skipped.
+- Zone ids come from the device location code: `primary`, `logo`, `left`,
+  `right`, `combined`, `primaryN`.
+
+Wire formats written:
+
+| Mode | Effect bytes |
+|---|---|
+| off | all zero |
+| fixed | `R G B 0 0 0 0 0 0 0` |
+| breathing | `R G B period_hi period_lo 0 intensity 0 0 0` |
+| cycle | `0 0 0 0 0 period_hi period_lo intensity 0 0` |
+
+`intensity` is `1..=100`; the device treats 0 as 100, which is normalised on read.
+
+### `0x1300` LED_CONTROL (legacy)
+
+Used only when `0x8070` is absent.
+
+- fn 0 `getLedCount`: reply `[count]`.
+- fn 4 `getLedState(0)`: `[index, mode_hi, mode_lo, ...]`.
+- fn 5 `setLedState`: `[index, mode_hi, mode_lo, blink_index_u16, on_u16, off_u16]`.
+- Modes: `0x01` off, `0x02` on, `0x80` breathing (treated as on).
+- This feature has no percentage brightness. The module exposes
+  `lighting.brightness` as `0` or `100` with step 100 and returns the quantised
+  read-back value, never a fake linear level.
+
+### `0x1b04` REPROG_CONTROLS_V4
+
+- fn 0: reply `[count]`.
+- fn 1 `getCidInfo(index)`: `[control_id_u16, task_id_u16, flags]`.
+- Read-only in this module. `setCidReporting` is deliberately not implemented
+  because the mapping/divert layout is not certain enough to write safely.
+
+## 4. Static descriptor table
+
+`charlotte_hidpp::descriptor` contains only the data the device cannot provide.
+
+| PID | Name | Class | Wireframe | DPI | Rates | Zones / layout | Buttons |
+|---|---|---|---|---|---|---|---|
+| `046d:c099` | G502 X | mouse | `wireframes/g502-x.svg` | 100..25600 step 50 | 1000/500/250/125 | logo, DPI indicator | 11 |
+| `046d:c33c` | G512 | keyboard | `wireframes/g512.svg` | — | 1000/500/250/125 | per-key 5×15 | 15 |
+| `046d:0a5b` | G933 | headset | `wireframes/g933.svg` | — | 1000 | left cup, right cup | 3 |
+
+An unknown Logitech PID has no entry. It is described by probed features only,
+uses `wireframes/generic/<class>.svg`, and gets no DPI range or rate options
+unless the device itself reports them.
+
+The DPI range, rate list, zone expectations and button counts for the three known
+PIDs are **inferred** from the vendor manifests/teardowns in
+`docs/FINDINGS-logitech.md`; none is measured on hardware.
+
+## 5. Module mapping
+
+Enumeration filters `charlotte_hid::enumerate` to `vid = 0x046d` and keeps only
+usage pages `0xff00` and `0xff43`. Nodes are grouped by serial + PID, or by
+product + PID when the device has no serial (G933). Every vendor node path is a
+candidate; the module tries each until a root ping answers. A device that cannot
+be opened is omitted. If every node is permission-denied, `enumerate` returns an
+empty list and the handshake still succeeds.
+
+Settings are generated only from probed features:
+
+| Key | Kind | Source |
+|---|---|---|
+| `battery.level` | readout, `%` | `0x1004` |
+| `battery.charging` | readout | `0x1004` |
+| `device.name` | readout | `0x0005` |
+| `device.firmware` | readout | `0x0003` |
+| `pointer.dpi` | slider | `0x2201` |
+| `pointer.report_rate` | enum | `0x1814` |
+| `lighting.effect` | zones | `0x8070` |
+| `lighting.brightness` | slider | `0x1300`, only if `0x8070` absent |
+| `buttons.count` | readout | `0x1b04` |
+| `buttons.map` | buttons, read-only | `0x1b04` |
+
+Panels are emitted in class-appropriate order: Lighting, Performance
+(DPI/rate), Buttons, Device (battery/firmware). Empty panels are omitted.
+
+`apply` validates against the descriptor/probe, writes, then reads back and
+returns `actual`. Read-only keys return `unsupported`; malformed/out-of-range
+values return `rejected`; transport failures return `busy`.
+
+`lighting.effect` is an object keyed by zone id:
+
+```json
+{
+  "logo": {"effect": "fixed", "color": "#00ff00", "intensity": 100, "period": 0},
+  "dpi":  {"effect": "off",   "color": null,      "intensity": 0,   "period": 0}
+}
+```
+
+`apply` accepts a subset of zones and writes only those; the returned `actual`
+and the follow-up `state` contain every zone read back from the device.
+
+`events` long-polls with the requested timeout. Battery is polled at most once
+per 5 seconds; if level or charging changed, a `battery` event is returned,
+otherwise the reply is `{"timeout":true}`.
+
+## 6. Not implemented / unverified
+
+- No HID++ 1.0 support, no receiver pairing, no slot walk beyond `0x00`/`0xff`.
+- No `0x8081` per-key lighting, `0x8060` report rate, onboard profiles, macros,
+  EQ/audio, or firmware updates.
+- No HID++ notification reading on the interrupt pipe. `events` polls battery as
+  a fallback; real notifications are not parsed.
+- No store-and-forward retry policy. One request is in flight per device.
+- Nothing in this crate has run against a real G502 X, G512 or G933. The
+  `/dev/hidraw*` nodes on the development host are root-only, so the build and
+  tests use a fake transport.

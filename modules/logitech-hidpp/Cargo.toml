@@ -1,0 +1,15 @@
+[package]
+name = "logitech-hidpp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "logitech-hidpp"
+path = "src/main.rs"
+
+[dependencies]
+charlotte-device-core = { path = "../../crates/device-core" }
+charlotte-hid = { path = "../../crates/hid" }
+charlotte-hidpp = { path = "../../crates/hidpp" }
+serde_json = { workspace = true }
