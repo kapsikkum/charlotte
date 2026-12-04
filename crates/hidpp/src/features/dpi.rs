@@ -205,6 +205,9 @@ mod tests {
     #[test]
     fn short_dpi_reply_is_rejected() {
         assert_eq!(parse_dpi(&[0x00, 0x06]), Err(HidppError::Short));
-        assert_eq!(parse_dpi(&[0x00, 0x00, 0x00, 0x00, 0x00]), Err(HidppError::Short));
+        assert_eq!(
+            parse_dpi(&[0x00, 0x00, 0x00, 0x00, 0x00]),
+            Err(HidppError::Short)
+        );
     }
 }

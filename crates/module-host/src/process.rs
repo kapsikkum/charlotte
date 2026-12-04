@@ -150,12 +150,12 @@ impl ProcessModule {
         let requires_abi = response
             .pointer("/requires/abi")
             .and_then(JsonValue::as_u64);
-        if let Some(abi) = requires_abi {
-            if abi != u64::from(PROTOCOL_ABI) {
-                let message = format!("module requires abi {abi}, core speaks abi {PROTOCOL_ABI}");
-                self.mark_dead(message.clone());
-                return Err(HostError::protocol(message));
-            }
+        if let Some(abi) = requires_abi
+            && abi != u64::from(PROTOCOL_ABI)
+        {
+            let message = format!("module requires abi {abi}, core speaks abi {PROTOCOL_ABI}");
+            self.mark_dead(message.clone());
+            return Err(HostError::protocol(message));
         }
 
         Ok(HelloInfo {

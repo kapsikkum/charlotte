@@ -151,8 +151,14 @@ mod tests {
     #[test]
     fn known_pids_resolve() {
         assert_eq!(descriptor(0xc099).map(|d| d.name), Some("G502 X"));
-        assert_eq!(descriptor(0xc33c).map(|d| d.class), Some(DeviceClass::Keyboard));
-        assert_eq!(descriptor(0x0a5b).map(|d| d.class), Some(DeviceClass::Headset));
+        assert_eq!(
+            descriptor(0xc33c).map(|d| d.class),
+            Some(DeviceClass::Keyboard)
+        );
+        assert_eq!(
+            descriptor(0x0a5b).map(|d| d.class),
+            Some(DeviceClass::Headset)
+        );
     }
 
     #[test]
@@ -162,7 +168,11 @@ mod tests {
 
     #[test]
     fn generic_wireframes_exist_per_class() {
-        for class in [DeviceClass::Mouse, DeviceClass::Keyboard, DeviceClass::Headset] {
+        for class in [
+            DeviceClass::Mouse,
+            DeviceClass::Keyboard,
+            DeviceClass::Headset,
+        ] {
             let path = class.generic_wireframe();
             assert!(path.starts_with("wireframes/generic/"));
             assert!(path.ends_with(".svg"));

@@ -76,8 +76,14 @@ mod tests {
 
     #[test]
     fn protocol_error_bytes_are_preserved() {
-        assert_eq!(HidppError::from_protocol_byte(0x03), HidppError::Error(0x03));
-        assert_eq!(HidppError::from_protocol_byte(0x09), HidppError::Unsupported);
+        assert_eq!(
+            HidppError::from_protocol_byte(0x03),
+            HidppError::Error(0x03)
+        );
+        assert_eq!(
+            HidppError::from_protocol_byte(0x09),
+            HidppError::Unsupported
+        );
         assert!(HidppError::Error(0x03).to_string().contains("0x03"));
     }
 

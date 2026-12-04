@@ -117,7 +117,10 @@ fn dpi_set_encodes_big_endian_and_reads_back() {
                 &[0x00, 0x00, 0x64, 0x06, 0x40, 0xe0, 0x32, 0x00, 0x00],
             ),
         ),
-        (request(0, 6, 3, 3, &[0x00, 0x06, 0x40]), reply(0, 6, 3, 3, &[])),
+        (
+            request(0, 6, 3, 3, &[0x00, 0x06, 0x40]),
+            reply(0, 6, 3, 3, &[]),
+        ),
         (
             request(0, 6, 2, 4, &[0x00]),
             reply(0, 6, 2, 4, &[0x00, 0x06, 0x40, 0x06, 0x40]),
@@ -199,10 +202,7 @@ fn device_index_detection_tries_zero_then_receiver() {
 
 #[test]
 fn battery_parse_accepts_both_function_layouts() {
-    assert_eq!(
-        battery::parse(&[90, 4, 1, 0]).unwrap().level,
-        Some(90)
-    );
+    assert_eq!(battery::parse(&[90, 4, 1, 0]).unwrap().level, Some(90));
     assert_eq!(battery::parse(&[90, 4, 1, 0]).unwrap().status, 1);
 }
 
@@ -243,10 +243,7 @@ fn led_effect_write_then_read_back() {
             request(0, 0, 0, 1, &[0x80, 0x70]),
             reply(0, 0, 0, 1, &[8, 0, 1]),
         ),
-        (
-            request(0, 8, 3, 2, &params),
-            reply(0, 8, 3, 2, &[]),
-        ),
+        (request(0, 8, 3, 2, &params), reply(0, 8, 3, 2, &[])),
         (
             request(0, 8, 0x0e, 3, &[0]),
             reply(0, 8, 0x0e, 3, &[0, 1, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0]),

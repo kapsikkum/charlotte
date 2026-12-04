@@ -48,8 +48,6 @@ pub fn read<T: HidppTransport>(device: &mut Device<T>) -> Result<String, HidppEr
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn fragment_bytes_form_the_name() {
         // The join logic is exercised through a real Device in the integration

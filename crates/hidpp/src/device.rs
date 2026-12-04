@@ -6,11 +6,11 @@
 
 use std::collections::BTreeMap;
 
-use charlotte_codecs::hidpp::{Report, DEVICE_INDEX_RECEIVER, FEATURE_INDEX_ERROR};
+use charlotte_codecs::hidpp::{DEVICE_INDEX_RECEIVER, FEATURE_INDEX_ERROR, Report};
 
-use crate::features;
 use crate::HidppError;
 use crate::HidppTransport;
+use crate::features;
 
 /// Feature id of `IRoot`.
 pub const FEATURE_ROOT: u16 = 0x0000;
@@ -105,9 +105,7 @@ impl<T: HidppTransport> Device<T> {
             [0x00, 0x00, mark],
         )
         .map_err(|_| HidppError::Short)?;
-        let reply = self
-            .transport
-            .request(&report.encode(), PING_TIMEOUT_MS)?;
+        let reply = self.transport.request(&report.encode(), PING_TIMEOUT_MS)?;
         let reply = Report::parse(&reply).map_err(|_| HidppError::Short)?;
         if reply.feature_index() != 0 || reply.params().len() < 3 || reply.params()[2] != mark {
             return Err(HidppError::NoReply);

@@ -287,9 +287,7 @@ pub fn parse_effect(zone: u8, reply: &[u8]) -> Result<LedEffect, HidppError> {
 }
 
 const fn normalize_intensity(value: u8) -> u8 {
-    if value == 0 {
-        100
-    } else if value > 100 {
+    if value == 0 || value > 100 {
         100
     } else {
         value
@@ -384,7 +382,14 @@ mod tests {
 
     #[test]
     fn colour_round_trips_through_hex() {
-        assert_eq!(Rgb::parse("#12AB56"), Some(Rgb { r: 0x12, g: 0xab, b: 0x56 }));
+        assert_eq!(
+            Rgb::parse("#12AB56"),
+            Some(Rgb {
+                r: 0x12,
+                g: 0xab,
+                b: 0x56
+            })
+        );
         assert_eq!(color().to_hex(), "#123456");
         assert_eq!(Rgb::parse("123456"), None);
         assert_eq!(Rgb::parse("#12345"), None);
@@ -433,8 +438,11 @@ mod tests {
         let fixed = parse_effect(0, &[0, mode::FIXED, 0x12, 0x34, 0x56, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(fixed, LedEffect::fixed(color()));
 
-        let breath =
-            parse_effect(0, &[0, mode::BREATHING, 0x12, 0x34, 0x56, 0x0b, 0xb8, 0, 70, 0]).unwrap();
+        let breath = parse_effect(
+            0,
+            &[0, mode::BREATHING, 0x12, 0x34, 0x56, 0x0b, 0xb8, 0, 70, 0],
+        )
+        .unwrap();
         assert_eq!(breath.intensity, 70);
         assert_eq!(breath.period, 3000);
     }

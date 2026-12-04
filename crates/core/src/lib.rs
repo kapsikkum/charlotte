@@ -188,7 +188,11 @@ fn permissions_report() -> i32 {
             node.vendor,
             node.product,
             node.name,
-            if node.accessible { "ok" } else { "permission denied" }
+            if node.accessible {
+                "ok"
+            } else {
+                "permission denied"
+            }
         );
     }
     if relevant == 0 {
@@ -209,7 +213,10 @@ fn permissions_report() -> i32 {
 fn install_udev(args: &[String]) -> i32 {
     let dry_run = args.iter().any(|arg| arg == "--dry-run");
     let apply = args.iter().any(|arg| arg == "--apply");
-    if args.iter().any(|arg| arg != "--dry-run" && arg != "--apply") {
+    if args
+        .iter()
+        .any(|arg| arg != "--dry-run" && arg != "--apply")
+    {
         return usage_error("--install-udev only accepts --dry-run");
     }
     let rule = charlotte_platform::permissions::udev_rule_snippet(&["046d", "1532"]);
@@ -695,10 +702,7 @@ mod tests {
 
     #[test]
     fn explicit_empty_directory_discovers_nothing() {
-        let dir = std::env::temp_dir().join(format!(
-            "charlotte-core-empty-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("charlotte-core-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let discovery = Discovery {
             paths: vec![dir.clone()],
