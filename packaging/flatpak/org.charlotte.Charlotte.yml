@@ -1,0 +1,36 @@
+app-id: org.charlotte.Charlotte
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: charlotte
+finish-args:
+  - --device=all
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --filesystem=xdg-config/charlotte:create
+  - --filesystem=xdg-data/charlotte:create
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/charlotte/cargo
+  build-args:
+    - --share=network
+modules:
+  - name: charlotte
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --locked -p charlotte-app
+      - install -Dm755 packaging/flatpak/charlotte-wrapper.sh /app/bin/charlotte
+      - install -Dm755 target/release/charlotte /app/libexec/charlotte
+      - install -Dm644 packaging/linux/charlotte.desktop /app/share/applications/org.charlotte.Charlotte.desktop
+      - install -Dm644 design/logo.svg /app/share/icons/hicolor/scalable/apps/org.charlotte.Charlotte.svg
+      - install -Dm644 packaging/linux/60-charlotte.rules /app/share/charlotte/60-charlotte.rules
+      - mkdir -p /app/lib/charlotte/modules
+      - cp -r modules/logitech-hidpp modules/razer-laptop /app/lib/charlotte/modules/
+    sources:
+      - type: dir
+        path: ../..

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Charlotte
+Comment=Device control
+Exec=charlotte
+Icon=charlotte
+Terminal=false
+Categories=Utility;System;
+StartupWMClass=charlotte
