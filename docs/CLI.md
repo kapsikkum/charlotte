@@ -12,6 +12,8 @@ charlotte --dump [--json]
 charlotte --dump-vm                                 # headless view-model dump
 charlotte --set <module-id>/<device-id> <key>=<value>
 charlotte --probe [--path /dev/hidrawN] [--json] [--feature 0x1004]
+charlotte --permissions
+charlotte --install-udev [--dry-run]
 charlotte --help
 ```
 
@@ -25,6 +27,8 @@ charlotte --help
 | `--dump-vm` | Loads modules without a window and prints the view model: module rows, devices, battery/firmware/conflict, and every rendered setting with its current value. Used to verify discovery and the UI layer headlessly. |
 | `--set <module>/<device> <key>=<value>` | Applies one setting and prints the resulting change. The value is parsed as JSON, falling back to a string. |
 | `--probe [--path <hidraw>] [--json] [--feature <hex>]` | Read-only HID++ 2.0 probe. Without `--path` it enumerates Logitech HID interfaces. No setting is ever written. |
+| `--permissions` | Lists Logitech/Razer hidraw nodes and whether this user can open them. Exit `3` if access is missing. |
+| `--install-udev [--dry-run]` | Installs `/etc/udev/rules.d/60-charlotte.rules` through polkit, or prints the `sudo` commands. `--dry-run` prints only the rule. |
 | `--help`, `-h` | Prints the merged UI + CLI help surface. |
 
 ## Discovery flags
