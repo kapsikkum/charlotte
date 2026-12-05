@@ -182,6 +182,28 @@ fn describe_block(device: &model::DeviceVm, block: &BlockVm) -> String {
     }
 }
 
+/// Payload for one zone edit: `{"<zone>":{"effect":…,"color":…}}`.
+fn zone_value(zone_id: &str, mode: i32, hex: &str) -> String {
+    let effect = match mode {
+        0 => "off",
+        1 => "fixed",
+        2 => "breathing",
+        _ => "cycle",
+    };
+    let mut params = serde_json::Map::new();
+    params.insert("effect".to_owned(), serde_json::Value::from(effect));
+    if matches!(effect, "fixed" | "breathing") {
+        let color = if hex.is_empty() { "#ffffff" } else { hex };
+        params.insert("color".to_owned(), serde_json::Value::from(color));
+    }
+    if effect == "breathing" {
+        params.insert("period".to_owned(), serde_json::Value::from(2000));
+    }
+    let mut zones = serde_json::Map::new();
+    zones.insert(zone_id.to_owned(), serde_json::Value::Object(params));
+    serde_json::Value::Object(zones).to_string()
+}
+
 /// Apply one raw value, refresh the view and surface the result. Shared by the
 /// generic setting callback and the zone editor.
 fn commit_value(
@@ -434,6 +456,30 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn zone_editor_builds_module_effect_payloads() {
+        assert_eq!(
+            zone_value("primary", 0, ""),
+            r#"{"primary":{"effect":"off"}}"#
+        );
+        assert_eq!(
+            zone_value("primary", 1, "#4c8dff"),
+            r##"{"primary":{"color":"#4c8dff","effect":"fixed"}}"##
+        );
+        assert_eq!(
+            zone_value("primary", 1, ""),
+            r##"{"primary":{"color":"#ffffff","effect":"fixed"}}"##
+        );
+        assert_eq!(
+            zone_value("primary", 2, "#7fb069"),
+            r##"{"primary":{"color":"#7fb069","effect":"breathing","period":2000}}"##
+        );
+        assert_eq!(
+            zone_value("logo", 3, "#ffffff"),
+            r#"{"logo":{"effect":"cycle"}}"#
+        );
     }
 
     #[test]
