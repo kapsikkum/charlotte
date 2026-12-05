@@ -182,6 +182,31 @@ fn describe_block(device: &model::DeviceVm, block: &BlockVm) -> String {
     }
 }
 
+/// Apply one raw value, refresh the view and surface the result. Shared by the
+/// generic setting callback and the zone editor.
+fn commit_value(
+    ui: &AppWindow,
+    state: &Rc<RefCell<State>>,
+    device_index: i32,
+    setting_index: i32,
+    value: &str,
+) {
+    let mut state = state.borrow_mut();
+    let result = state.apply(device_index as usize, setting_index as usize, value);
+    let device = state.bundle.device(device_index as usize).cloned();
+    let read_error = state.record_error(device_index as usize);
+    ui::apply_bundle(ui, &state);
+    match result {
+        Ok(note) => ui::apply_device(
+            ui,
+            device.as_ref(),
+            read_error.as_deref(),
+            Some(note.as_str()),
+        ),
+        Err(error) => ui::apply_device(ui, device.as_ref(), Some(error.as_str()), None),
+    }
+}
+
 fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
     let state = Rc::new(RefCell::new(State::load(discovery)));
     let app = AppWindow::new()?;
@@ -249,26 +274,40 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let mut state = state.borrow_mut();
-            let result = state.apply(
-                device_index as usize,
-                setting_index as usize,
-                value.as_str(),
-            );
-            let device = state.bundle.device(device_index as usize).cloned();
-            let read_error = state.record_error(device_index as usize);
-            ui::apply_bundle(&ui, &state);
-            match result {
-                Ok(note) => ui::apply_device(
-                    &ui,
-                    device.as_ref(),
-                    read_error.as_deref(),
-                    Some(note.as_str()),
-                ),
-                Err(error) => {
-                    ui::apply_device(&ui, device.as_ref(), Some(error.as_str()), None);
-                }
+            commit_value(&ui, &state, device_index, setting_index, value.as_str());
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let state = Rc::clone(&state);
+        app.on_apply_zone(move |device_index, setting_index, zone_id, mode, hex| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let effect = match mode {
+                0 => "off",
+                1 => "fixed",
+                2 => "breathing",
+                _ => "cycle",
+            };
+            let mut params = serde_json::Map::new();
+            params.insert("effect".to_owned(), serde_json::Value::from(effect));
+            if matches!(effect, "fixed" | "breathing") {
+                let color = if hex.is_empty() {
+                    "#ffffff"
+                } else {
+                    hex.as_str()
+                };
+                params.insert("color".to_owned(), serde_json::Value::from(color));
             }
+            if effect == "breathing" {
+                params.insert("period".to_owned(), serde_json::Value::from(2000));
+            }
+            let mut zones = serde_json::Map::new();
+            zones.insert(zone_id.to_string(), serde_json::Value::Object(params));
+            let value = serde_json::Value::Object(zones).to_string();
+            commit_value(&ui, &state, device_index, setting_index, &value);
         });
     }
 

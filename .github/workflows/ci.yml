@@ -59,21 +59,15 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder
-          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive --install-deps-from=flathub flathub \
-            org.freedesktop.Sdk//24.08 org.freedesktop.Platform//24.08
-      - name: build
-        run: |
-          flatpak-builder --user --force-clean --repo=flatpak-repo build-dir \
-            packaging/flatpak/org.charlotte.Charlotte.yml
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/org.charlotte.Charlotte.yml
+          bundle: charlotte.flatpak
+          cache-key: flatpak-${{ hashFiles('Cargo.lock') }}
       - uses: actions/upload-artifact@v4
         with:
-          name: flatpak-repo
-          path: flatpak-repo
+          name: flatpak-bundle
+          path: charlotte.flatpak
 
   arch:
     runs-on: ubuntu-24.04
@@ -118,7 +112,7 @@ jobs:
           cp target/release/logitech-hidpp modules/logitech-hidpp/bin/
           cp target/release/razer-laptop modules/razer-laptop/bin/
       - name: package
-        run: packaging/linux/package.sh --bin target/release/charlotte --out dist --version "${GITHUB_REF_NAME:-0.1.0}"
+        run: bash packaging/linux/package.sh --bin target/release/charlotte --out dist --version "${GITHUB_REF_NAME:-0.1.0}"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-portable

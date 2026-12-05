@@ -157,11 +157,15 @@ pub enum BlockVm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZoneVm {
+    /// Stable module id used when writing an effect back.
+    pub id: String,
     pub label: String,
     /// `#RRGGBB` or empty when the module reports no colour.
     pub color: String,
-    /// Shown in the right-hand slot; the current colour text or "—".
+    /// Shown in the right-hand slot: effect name and colour, or "—".
     pub effect: String,
+    /// Effect mode byte, 0 when the module reports no effect.
+    pub mode: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -668,29 +672,52 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
             }]
         }
         SettingKind::Zones => {
-            let colors = value.and_then(object_map);
+            let states = value.and_then(object_map);
             let zones = caps
                 .zones
                 .iter()
                 .map(|zone| {
-                    let color = colors
-                        .and_then(|map| map.get(&zone.id))
+                    let state = states.and_then(|map| map.get(&zone.id));
+                    // A module may report a plain colour string or a full effect
+                    // object; support both so old descriptors keep rendering.
+                    let color = state
                         .and_then(JsonValue::as_str)
                         .filter(|color| is_hex_color(color))
+                        .or_else(|| {
+                            state
+                                .and_then(JsonValue::as_object)
+                                .and_then(|object| object.get("color"))
+                                .and_then(JsonValue::as_str)
+                                .filter(|color| is_hex_color(color))
+                        })
                         .unwrap_or("")
                         .to_owned();
+                    let name = state
+                        .and_then(JsonValue::as_object)
+                        .and_then(|object| object.get("effect"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let mode = state
+                        .and_then(JsonValue::as_object)
+                        .and_then(|object| object.get("mode"))
+                        .and_then(JsonValue::as_u64)
+                        .unwrap_or(0) as u8;
+                    let shown = match (name, color.as_str()) {
+                        ("", "") => "—".to_owned(),
+                        ("", color) => color.to_owned(),
+                        (name, "") => effect_label(name).to_owned(),
+                        (name, color) => format!("{} · {color}", effect_label(name)),
+                    };
                     ZoneVm {
+                        id: zone.id.clone(),
                         label: if zone.label.is_empty() {
                             zone.id.clone()
                         } else {
                             zone.label.clone()
                         },
-                        effect: if color.is_empty() {
-                            "—".to_owned()
-                        } else {
-                            color.clone()
-                        },
+                        effect: shown,
                         color,
+                        mode,
                     }
                 })
                 .collect();
@@ -925,7 +952,8 @@ fn parse_zones(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result
             .map(|candidate| candidate.id.clone())
             .ok_or_else(|| format!("`{zone}` is not a declared zone"))?
     };
-    map.insert(id, JsonValue::String(color.to_owned()));
+    // A bare colour means a solid effect; modules expect the full effect object.
+    map.insert(id, serde_json::json!({"effect": "fixed", "color": color}));
     Ok(Value::Other(JsonValue::Object(map)))
 }
 
@@ -956,15 +984,33 @@ fn parse_color_object(
     let JsonValue::Object(map) = value else {
         return Err("value must be a JSON object".to_owned());
     };
-    for (id, color) in &map {
+    for (id, state) in &map {
         if !known(id) {
             return Err(format!("`{id}` is not declared by the module"));
         }
-        if !color.as_str().is_some_and(is_hex_color) {
-            return Err(format!("`{id}` needs a #RRGGBB colour"));
+        let plain = state.as_str().is_some_and(is_hex_color);
+        let effect = state.as_object().is_some_and(|object| {
+            object
+                .get("effect")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|name| matches!(name, "off" | "fixed" | "breathing" | "cycle"))
+        });
+        if !plain && !effect {
+            return Err(format!("`{id}` needs a #RRGGBB colour or an effect object"));
         }
     }
     Ok(map)
+}
+
+/// Title-cased effect name used in the zone summary row.
+fn effect_label(name: &str) -> &str {
+    match name {
+        "off" => "Off",
+        "fixed" => "Fixed",
+        "breathing" => "Breathing",
+        "cycle" => "Cycle",
+        other => other,
+    }
 }
 
 /// Pair a setting key with the parsed value from one UI control.
@@ -1432,8 +1478,27 @@ mod tests {
     fn zones_and_buttons_parse_declared_ids() {
         let zones = caps_zones();
         let value = parse_setting_value(&zones, "0,#123456", None).unwrap();
-        assert_eq!(value, Value::Other(serde_json::json!({"logo": "#123456"})));
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({
+                "logo": {"effect": "fixed", "color": "#123456"}
+            }))
+        );
         assert!(parse_setting_value(&zones, "wheel,#123456", None).is_err());
+
+        let value = parse_setting_value(
+            &zones,
+            r##"{"logo":{"effect":"breathing","color":"#4c8dff","period":2000}}"##,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({
+                "logo": {"effect": "breathing", "color": "#4c8dff", "period": 2000}
+            }))
+        );
+        assert!(parse_setting_value(&zones, r#"{"logo":{"effect":"sparkle"}}"#, None).is_err());
 
         let buttons = caps_buttons();
         let value = parse_setting_value(&buttons, "{\"left\":\"back\"}", None).unwrap();

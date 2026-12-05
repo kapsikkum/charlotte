@@ -74,9 +74,13 @@ export struct UiBlock {
 
 export struct UiZone {
     panel: int,
+    id: string,
     label: string,
     color: color,
+    hex: string,
     effect: string,
+    mode: int,
+    setting: int,
 }
 
 export struct UiCell {
@@ -549,48 +553,95 @@ component MatrixBlock inherits Rectangle {
     }
 }
 
+component Swatch inherits Rectangle {
+    in property <color> fill;
+    in property <bool> on: false;
+    callback clicked;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: root.fill;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.on ? Palette.text : Palette.line2;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component ZoneItem inherits Rectangle {
     in property <UiZone> zone;
     in property <bool> shown;
     in property <bool> first;
-    height: shown ? (first ? 34px : 42px) : 0px;
+    callback pick-effect(int);
+    callback pick-color(string);
+    height: shown ? 98px : 0px;
     visible: shown;
-    Rectangle {
-        y: parent.height - 34px;
-        height: 34px;
-        background: Palette.bg2;
-        border-width: 1px;
-        border-color: Palette.line;
-        border-radius: 6px;
-        HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 12px;
-            spacing: 10px;
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 16px;
-                    height: 16px;
-                    border-radius: 4px;
-                    background: zone.color;
-                    border-width: 1px;
-                    border-color: Palette.line2;
+    VerticalLayout {
+        spacing: 0;
+        Rectangle {
+            height: 34px;
+            background: Palette.bg2;
+            border-width: 1px;
+            border-color: Palette.line;
+            border-radius: 6px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 4px;
+                        background: zone.mode == 0 ? transparent : zone.color;
+                        border-width: 1px;
+                        border-color: Palette.line2;
+                    }
+                }
+                Text {
+                    text: zone.label;
+                    color: Palette.text;
+                    font-size: 12px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: zone.effect;
+                    color: Palette.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
+        }
+        Rectangle { height: 6px; }
+        HorizontalLayout {
+            height: 26px;
+            spacing: 6px;
+            Chip { label: "Off"; on: zone.mode == 0; horizontal-stretch: 1; clicked => { root.pick-effect(0); } }
+            Chip { label: "Fixed"; on: zone.mode == 1; horizontal-stretch: 1; clicked => { root.pick-effect(1); } }
+            Chip { label: "Breathing"; on: zone.mode == 2; horizontal-stretch: 1; clicked => { root.pick-effect(2); } }
+            Chip { label: "Cycle"; on: zone.mode == 3; horizontal-stretch: 1; clicked => { root.pick-effect(3); } }
+        }
+        Rectangle { height: 6px; }
+        HorizontalLayout {
+            height: 26px;
+            spacing: 8px;
+            alignment: start;
+            Swatch { fill: #D9A441; on: zone.hex == "#d9a441"; clicked => { root.pick-color("#d9a441"); } }
+            Swatch { fill: #E5484D; on: zone.hex == "#e5484d"; clicked => { root.pick-color("#e5484d"); } }
+            Swatch { fill: #7FB069; on: zone.hex == "#7fb069"; clicked => { root.pick-color("#7fb069"); } }
+            Swatch { fill: #4C8DFF; on: zone.hex == "#4c8dff"; clicked => { root.pick-color("#4c8dff"); } }
+            Swatch { fill: #FFFFFF; on: zone.hex == "#ffffff"; clicked => { root.pick-color("#ffffff"); } }
+            Rectangle { horizontal-stretch: 1; }
             Text {
-                text: zone.label;
-                color: Palette.text;
-                font-size: 12px;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            Text {
-                text: zone.effect;
-                color: Palette.muted;
+                text: "Colour";
+                color: Palette.dim;
                 font-size: 11px;
                 vertical-alignment: center;
-                overflow: elide;
             }
         }
     }
@@ -600,6 +651,7 @@ component ZonesBlock inherits Rectangle {
     in property <[UiZone]> zones;
     in property <int> panel;
     in property <bool> first;
+    callback zone(int, string, int, string);
     VerticalLayout {
         spacing: 0;
         for z[i] in zones : VerticalLayout {
@@ -607,6 +659,12 @@ component ZonesBlock inherits Rectangle {
                 zone: z;
                 shown: z.panel == root.panel;
                 first: root.first && (i == 0 || zones[i - 1].panel != root.panel);
+                pick-effect(mode) => {
+                    root.zone(z.setting, z.id, mode, z.hex);
+                }
+                pick-color(hex) => {
+                    root.zone(z.setting, z.id, z.mode == 1 || z.mode == 2 ? z.mode : 1, hex);
+                }
             }
         }
     }
@@ -702,6 +760,7 @@ component BlockView inherits Rectangle {
     in property <[UiZone]> zones;
     in property <[UiCellRow]> cell-rows;
     callback commit(int, string);
+    callback zone(int, string, int, string);
     height: inner.preferred-height;
     inner := VerticalLayout {
         spacing: 0;
@@ -724,7 +783,12 @@ component BlockView inherits Rectangle {
             rows: cell-rows;
             cell(row, col) => { root.commit(block.setting, "\{row},\{col}"); }
         }
-        if block.kind == 3 : ZonesBlock { zones: zones; panel: block.panel; first: root.first; }
+        if block.kind == 3 : ZonesBlock {
+            zones: zones;
+            panel: block.panel;
+            first: root.first;
+            zone(setting, id, mode, hex) => { root.zone(setting, id, mode, hex); }
+        }
         if block.kind == 4 : ReadoutRow { divider: !root.first; label: block.label; value: block.value; }
         if block.kind == 5 : ToggleRow {
             divider: !root.first;
@@ -753,6 +817,7 @@ component PanelCard inherits Rectangle {
     in property <[UiZone]> zones;
     in property <[UiCellRow]> cell-rows;
     callback commit(int, string);
+    callback zone(int, string, int, string);
     background: Palette.panel;
     border-width: 1px;
     border-color: Palette.line;
@@ -789,6 +854,7 @@ component PanelCard inherits Rectangle {
                 zones: zones;
                 cell-rows: cell-rows;
                 commit(setting, value) => { root.commit(setting, value); }
+                zone(setting, id, mode, hex) => { root.zone(setting, id, mode, hex); }
             }
         }
         Rectangle { vertical-stretch: 1; }
@@ -1138,6 +1204,7 @@ component DeviceView inherits Rectangle {
     callback back;
     callback refresh;
     callback apply(int, string);
+    callback zone(int, string, int, string);
 
     private property <bool> single: root.width < 640px;
 
@@ -1236,6 +1303,7 @@ component DeviceView inherits Rectangle {
                     zones: zones;
                     cell-rows: cell-rows;
                     commit(setting, value) => { root.apply(setting, value); }
+                    zone(setting, id, mode, hex) => { root.zone(setting, id, mode, hex); }
                 }
             }
         }
@@ -1528,6 +1596,7 @@ export component AppWindow inherits Window {
     callback refresh();
     callback grant-access();
     callback apply-setting(int, int, string);
+    callback apply-zone(int, int, string, int, string);
     callback export-settings();
     callback set-app-toggle(string, bool);
     callback reset-settings();
@@ -1649,6 +1718,7 @@ export component AppWindow inherits Window {
                     back => { root.back(); }
                     refresh => { root.refresh(); }
                     apply(setting, value) => { root.apply-setting(root.device-index, setting, value); }
+                    zone(setting, id, mode, hex) => { root.apply-zone(root.device-index, setting, id, mode, hex); }
                 }
             }
 

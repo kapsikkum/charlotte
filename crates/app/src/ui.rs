@@ -225,11 +225,11 @@ pub fn zones(device: &DeviceVm) -> Vec<UiZone> {
     let mut out = Vec::new();
     for (panel_index, panel) in device.panels.iter().enumerate() {
         for block in &panel.blocks {
-            if let BlockVm::Zones { zones, .. } = block {
+            if let BlockVm::Zones { zones, setting } = block {
                 out.extend(
                     zones
                         .iter()
-                        .map(|zone| convert_zone(panel_index as i32, zone)),
+                        .map(|zone| convert_zone(panel_index as i32, *setting as i32, zone)),
                 );
             }
         }
@@ -237,12 +237,16 @@ pub fn zones(device: &DeviceVm) -> Vec<UiZone> {
     out
 }
 
-fn convert_zone(panel: i32, zone: &ZoneVm) -> UiZone {
+fn convert_zone(panel: i32, setting: i32, zone: &ZoneVm) -> UiZone {
     UiZone {
         panel,
+        id: zone.id.clone().into(),
         label: zone.label.clone().into(),
         color: color(&zone.color),
+        hex: zone.color.clone().into(),
         effect: zone.effect.clone().into(),
+        mode: i32::from(zone.mode),
+        setting,
     }
 }
 
