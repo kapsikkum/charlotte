@@ -57,17 +57,17 @@ jobs:
 
   flatpak:
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
     steps:
       - uses: actions/checkout@v4
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: packaging/flatpak/org.charlotte.Charlotte.yml
           bundle: charlotte.flatpak
+          artifact-name: charlotte-flatpak
           cache-key: flatpak-${{ hashFiles('Cargo.lock') }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flatpak-bundle
-          path: charlotte.flatpak
 
   arch:
     runs-on: ubuntu-24.04
