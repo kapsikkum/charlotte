@@ -724,7 +724,33 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
             vec![BlockVm::Zones { zones, setting }]
         }
         SettingKind::Buttons => {
-            let actions = value.and_then(object_map);
+            // Modules report the current map as an array of control objects
+            // (`id`, `control`, `task`); older ones used an id -> action map.
+            let mut tasks: BTreeMap<&str, String> = BTreeMap::new();
+            match value {
+                Some(Value::Other(JsonValue::Array(items))) => {
+                    for item in items {
+                        let Some(object) = item.as_object() else {
+                            continue;
+                        };
+                        let (Some(id), Some(task)) = (
+                            object.get("id").and_then(JsonValue::as_str),
+                            object.get("task").and_then(JsonValue::as_u64),
+                        ) else {
+                            continue;
+                        };
+                        tasks.insert(id, format!("0x{task:04x}"));
+                    }
+                }
+                Some(Value::Other(JsonValue::Object(map))) => {
+                    for (id, action) in map {
+                        if let Some(action) = action.as_str() {
+                            tasks.insert(id.as_str(), action.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
             caps.buttons
                 .iter()
                 .map(|button| BlockVm::Readout {
@@ -733,11 +759,7 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                     } else {
                         button.label.clone()
                     },
-                    value: actions
-                        .and_then(|map| map.get(&button.id))
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or("—")
-                        .to_owned(),
+                    value: tasks.get(button.id.as_str()).cloned().unwrap_or_default(),
                 })
                 .collect()
         }

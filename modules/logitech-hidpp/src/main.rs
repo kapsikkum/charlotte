@@ -675,7 +675,7 @@ fn build_settings(caps: &Caps) -> BTreeMap<String, SettingCaps> {
             .iter()
             .map(|control| ButtonCaps {
                 id: format!("c{}", control.index),
-                label: format!("0x{:04x} -> 0x{:04x}", control.control_id, control.task_id),
+                label: format!("Button 0x{:04x}", control.control_id),
                 extra: Extra::new(),
             })
             .collect();
