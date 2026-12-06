@@ -11,6 +11,7 @@ do not build Charlotte: each one takes an existing binary.
 |---|---|---|---|
 | Windows x86_64 | `cargo build --release --target x86_64-pc-windows-msvc` with `-C target-feature=+crt-static` | `charlotte-<v>-windows-x86_64.zip` (`packaging/windows/portable.ps1`) | `Charlotte-<v>-windows-x86_64-setup.exe`, Inno Setup per-user (`packaging/windows/charlotte.iss`) |
 | Linux x86_64 | `cargo build --release` | `charlotte-<v>-linux-x86_64.tar.zst`, optional `Charlotte-<v>-x86_64.AppImage` (`packaging/linux/package.sh`) | distro package / Nix flake, not in this directory |
+| Linux x86_64 (Flatpak) | `flatpak-builder` from `packaging/flatpak/org.charlotte.Charlotte.yml` | `charlotte-<v>-x86_64.flatpak` (`flatpak build-bundle`) | signed repo in `kapsikkum/apps` |
 | Linux x86_64 (NixOS) | `nix build .#charlotte` | — | `packages.<system>.charlotte` plus a NixOS module for the udev rule, owned by `flake.nix` |
 
 Each script is idempotent: it removes only its own named artifacts and staging
@@ -181,6 +182,26 @@ clean-wipe path.
 certificate thumbprint). The exact `signtool` commands are in
 [`packaging/README.md`](../packaging/README.md#signing).
 
+## Releases
+
+`.github/workflows/release.yml` publishes one GitHub release per version:
+
+1. Bump `[workspace.package] version` in `Cargo.toml`.
+2. Push to `master`. If `v<version>` already exists the build jobs are skipped,
+   so routine pushes cost one short job.
+3. Linux, Flatpak and Windows build in parallel. The release job only runs when
+   all three succeed, then creates `v<version>` and uploads:
+
+   - `charlotte-<v>-linux-x86_64.tar.zst`
+   - `charlotte-<v>-x86_64.flatpak`
+   - `charlotte-<v>-windows-x86_64.zip`
+   - `sha256sums-linux.txt`, `sha256sums-windows.txt`
+
+The tag is created by the release job, not pushed by hand. The Flatpak bundle is
+the input to the signed repository in `kapsikkum/apps`; its `apps.json` entry
+downloads `charlotte-<v>-x86_64.flatpak` from the latest release. A release is
+never published half-built: a failed platform blocks the release job.
+
 ## CI commands
 
 Linux:
@@ -219,11 +240,9 @@ same job. The plan's import-table assertion
 | Missing | Reason / next step |
 |---|---|
 | MSI | Inno Setup covers per-user install; no WiX toolchain in this environment |
-| Flatpak | sandbox blocks hidraw without `--device=all`; documented as unsupported in v1 |
 | Distro `.deb`/`.rpm` | needs maintainer scripts for the udev rule; Nix flake covers this host |
 | Auto-update | v1 is a manual "check for updates" against a signed manifest; no background download |
 | AppImage signing / AppStream | unsigned AppImage verified by checksum only |
-| `charlotte --install-udev` | flag does not exist in `docs/CLI.md` yet; artifacts ship the rule file and printed instructions |
 | `charlotte --purge` | purge is the uninstaller's `/PURGE` argument, not an app flag |
 | Module update packaging | module repo (§3.14) and `docs/MODULE-REPO.md` |
 | CI import-table assertion | belongs to the release workflow, not the packaging scripts |

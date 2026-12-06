@@ -1,0 +1,159 @@
+name: release
+
+# Publishes one GitHub release per version. Bump `[workspace.package] version`
+# in Cargo.toml and push to master; the tag is created with the release.
+# Pushes for a version that already has a `v<version>` tag are skipped cheaply.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      create: ${{ steps.meta.outputs.create }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          test -n "$version" || { echo "no version in Cargo.toml" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+            echo "create=false" >> "$GITHUB_OUTPUT"
+            echo "v$version already released"
+          else
+            echo "create=true" >> "$GITHUB_OUTPUT"
+            echo "will release v$version"
+          fi
+
+  linux:
+    needs: meta
+    if: needs.meta.outputs.create == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            zstd
+      - name: build
+        run: cargo build --release --locked --workspace
+      - name: module binaries
+        run: |
+          mkdir -p modules/logitech-hidpp/bin modules/razer-laptop/bin
+          cp target/release/logitech-hidpp modules/logitech-hidpp/bin/
+          cp target/release/razer-laptop modules/razer-laptop/bin/
+      - name: package
+        run: |
+          bash packaging/linux/package.sh \
+            --bin target/release/charlotte \
+            --out dist \
+            --version "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: |
+            dist/*.tar.zst
+            dist/sha256sums.txt
+
+  flatpak:
+    needs: meta
+    if: needs.meta.outputs.create == 'true'
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/org.charlotte.Charlotte.yml
+          bundle: charlotte-${{ needs.meta.outputs.version }}-x86_64.flatpak
+          artifact-name: flatpak-bundle
+          cache-key: flatpak-${{ hashFiles('Cargo.lock') }}
+
+  windows:
+    needs: meta
+    if: needs.meta.outputs.create == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: build
+        run: cargo build --release --locked --workspace
+      - name: module binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force modules/logitech-hidpp/bin, modules/razer-laptop/bin | Out-Null
+          Copy-Item target/release/logitech-hidpp.exe modules/logitech-hidpp/bin/
+          Copy-Item target/release/razer-laptop.exe modules/razer-laptop/bin/
+      - name: package
+        run: >
+          powershell -ExecutionPolicy Bypass -File packaging/windows/portable.ps1
+          -Bin target/release/charlotte.exe
+          -Out dist
+          -Version "${{ needs.meta.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            dist/*.zip
+            dist/sha256sums.txt
+
+  release:
+    needs: [meta, linux, flatpak, windows]
+    if: needs.meta.outputs.create == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-dist
+          path: release-assets/linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-dist
+          path: release-assets/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: flatpak-bundle
+          path: release-assets/flatpak
+      - name: name the checksum files per platform
+        run: |
+          mv release-assets/linux/sha256sums.txt release-assets/linux/sha256sums-linux.txt
+          mv release-assets/windows/sha256sums.txt release-assets/windows/sha256sums-windows.txt
+          find release-assets -type f -printf '%p %s bytes\n' | sort
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.meta.outputs.version }}
+          name: Charlotte ${{ needs.meta.outputs.version }}
+          make_latest: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/linux/*
+            release-assets/windows/*
+            release-assets/flatpak/*
+          body: |
+            Native, vendor-neutral configuration for Razer and Logitech
+            peripherals. Device support ships as modules next to the binary.
+
+            - Linux x86_64: portable tarball and Flatpak bundle
+            - Windows x86_64: portable zip
+
+            HID access needs the udev rule on Linux; see `docs/PERMISSIONS.md`.

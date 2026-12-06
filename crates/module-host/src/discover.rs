@@ -267,7 +267,16 @@ fn read_module(dir: &Path) -> DiscoveredModule {
 fn resolve_entry(dir: &Path, manifest: &ModuleManifest) -> Option<PathBuf> {
     if let Some(entry) = &manifest.entry {
         let path = dir.join(entry);
-        return path.is_file().then_some(path);
+        if path.is_file() {
+            return Some(path);
+        }
+        // A manifest is written once for every OS, so `entry = "bin/thing"` must
+        // still resolve to `bin/thing.exe` on Windows.
+        if cfg!(windows) {
+            let exe = dir.join(format!("{entry}.exe"));
+            return exe.is_file().then_some(exe);
+        }
+        return None;
     }
     let python = dir.join("module.py");
     if python.is_file() {
@@ -353,6 +362,28 @@ mod tests {
         )
         .expect("write manifest");
         fs::write(dir.join("module.py"), "").expect("write entry");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_entry_finds_the_exe_on_windows() {
+        let root = TempDir::new("entry-exe");
+        let dir = root.path().join("tool");
+        fs::create_dir_all(dir.join("bin")).expect("create bin");
+        fs::write(
+            dir.join("module.toml"),
+            "id = \"tool\"\nname = \"Tool\"\nversion = \"0.1.0\"\nabi = 1\nos = []\narch = []\nentry = \"bin/tool\"\n",
+        )
+        .expect("write manifest");
+        fs::write(dir.join("bin").join("tool.exe"), "").expect("write exe");
+
+        let found = discover_in(&[root.path().to_path_buf()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].state, LoadState::Ready);
+        assert_eq!(
+            found[0].entry.as_deref(),
+            Some(dir.join("bin").join("tool.exe").as_path())
+        );
     }
 
     #[test]

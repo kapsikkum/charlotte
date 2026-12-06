@@ -107,7 +107,8 @@ CHARLOTTE_DEBUG=1 just dump                      # module diagnostics on stderr
   request/response layout. Module tests pin descriptor probing and `apply`
   read-back.
 - CI jobs: `test-linux`, `test-windows`, `nix`, `flatpak`, `arch`, `appimage`.
-  All must pass.
+  All must pass. `.github/workflows/release.yml` publishes `v<version>` when the
+  workspace version is bumped; do not create release tags by hand.
 - A change to a wire format needs a new test and a compatibility note in
   `docs/MODULE-PROTOCOL.md` §8. Never break an existing module silently; bump the
   ABI only for an intentionally breaking protocol change.
