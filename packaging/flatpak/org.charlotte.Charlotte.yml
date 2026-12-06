@@ -2,8 +2,6 @@ app-id: org.charlotte.Charlotte
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
-sdk-extensions:
-  - org.freedesktop.Sdk.Extension.rust-stable
 command: charlotte
 finish-args:
   - --device=all
@@ -14,21 +12,29 @@ finish-args:
   - --filesystem=xdg-config/charlotte:create
   - --filesystem=xdg-data/charlotte:create
 build-options:
-  append-path: /usr/lib/sdk/rust-stable/bin
+  append-path: /run/build/charlotte/cargo/bin
   env:
     CARGO_HOME: /run/build/charlotte/cargo
+    RUSTUP_HOME: /run/build/charlotte/rustup
   build-args:
     - --share=network
 modules:
   - name: charlotte
     buildsystem: simple
     build-commands:
+      # The SDK for this runtime ships Rust 1.89; Slint 1.19 needs >= 1.95.
+      # Pin the toolchain rather than tracking the SDK extension.
+      - |
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
+        sh rustup-init.sh -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
+        cargo --version
       - cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-laptop
       - install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
       - install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
       - install -Dm755 packaging/flatpak/charlotte-wrapper.sh /app/bin/charlotte
       - install -Dm755 target/release/charlotte /app/libexec/charlotte
       - install -Dm644 packaging/linux/charlotte.desktop /app/share/applications/org.charlotte.Charlotte.desktop
+      - sed -i 's/^Icon=charlotte$/Icon=org.charlotte.Charlotte/' /app/share/applications/org.charlotte.Charlotte.desktop
       - install -Dm644 design/logo.svg /app/share/icons/hicolor/scalable/apps/org.charlotte.Charlotte.svg
       - install -Dm644 packaging/linux/60-charlotte.rules /app/share/charlotte/60-charlotte.rules
       - mkdir -p /app/lib/charlotte/modules

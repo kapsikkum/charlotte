@@ -84,6 +84,7 @@ jobs:
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: packaging/flatpak/org.charlotte.Charlotte.yml
+          branch: stable
           bundle: charlotte-${{ needs.meta.outputs.version }}-x86_64.flatpak
           artifact-name: flatpak-bundle
           cache-key: flatpak-${{ hashFiles('Cargo.lock') }}
