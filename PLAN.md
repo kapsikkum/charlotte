@@ -139,7 +139,7 @@ docs/
   MODULE-REPO.md, module-repo.schema.json
   PACKAGING.md
 design/
-  logo.svg, mockup.html
+  logo.svg, wireframes.html
 ```
 
 The core has no `backend-*` crates: backends are modules, built and versioned
@@ -418,8 +418,7 @@ for "no code changes".
 
 Aim: the density and directness of LGS/Synapse, without their chrome. One accent
 (`#D9A441`), hairline dividers, tabular numbers, no decorative panels, no vendor
-clone. Mockup: `design/mockup.html` (working reference, not a spec to copy pixel
-for pixel).
+clone. The UI is the reference; no separate mockup is kept.
 
 Three columns inside one window:
 

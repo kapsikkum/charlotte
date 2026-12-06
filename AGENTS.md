@@ -58,7 +58,7 @@ docs/                protocol, config, permissions, packaging, RE findings
 tools/repo/          index build, signing, verification (Node)
 tools/trace/         photo → stroke-only SVG
 tools/wireframes/    photo → cleaned device wireframe pipeline
-design/              logo, mockup, wireframe contact sheet (photos are ignored)
+design/              logo, wireframe contact sheet (photos are ignored)
 packaging/           Linux tarball, Windows portable/Inno, Flatpak, Arch, Nix
 ```
 
@@ -318,7 +318,6 @@ the setting to `readout` or remove it, and say so in the module doc.
   `tools/wireframes/devices.toml`.
 - Traced outlines plus a clean interior; no squiggles, no autotrace noise.
 - Generic device art is a hand-drawn fallback, used only when no trace exists.
-- Keep `design/mockup.html` in sync with visible UI changes.
 
 ## Contribution workflow
 

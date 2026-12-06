@@ -42,7 +42,7 @@ modules/
 docs/           protocol, config, platform, packaging, RE findings
 tools/repo      keygen, sign, verify, build index (Node)
 tools/trace     photo → stroke-only SVG
-design/         logo, mockup, wireframe contact sheet
+design/         logo, wireframe contact sheet
 ```
 
 Modules are executables speaking line-delimited JSON over stdio. A module adds a
