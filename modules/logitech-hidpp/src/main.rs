@@ -33,6 +33,7 @@ use charlotte_hidpp::features::dpi::DpiRange;
 use charlotte_hidpp::features::firmware;
 use charlotte_hidpp::features::lighting::{LedEffect, LedState, Rgb};
 use charlotte_hidpp::features::perkey::PerKeyState;
+use charlotte_hidpp::notifications::{Notification, WirelessStatus};
 use charlotte_hidpp::{Device, HidppError};
 use serde_json::{Map, Value as JsonValue, json};
 
@@ -44,6 +45,11 @@ const MODULE_ABI: u64 = 1;
 
 /// Minimum interval between battery polls in `events`, in seconds.
 const BATTERY_POLL_SECONDS: u64 = 5;
+
+/// Time reserved inside `events` for the fallback battery poll when one is
+/// due, so the reply stays within the host's requested timeout plus its
+/// 2 s grace even if the poll's own request times out.
+const POLL_RESERVE_MS: u64 = 1500;
 
 /// Logitech USB vendor id.
 const LOGITECH_VID: u16 = 0x046d;
@@ -377,45 +383,126 @@ impl Service {
             .ok_or_else(|| ModuleError::Disconnected(format!("unknown device {id:?}")))?;
         let entry = &mut self.entries[position];
         let device_id = entry.info.id.clone();
+        let Some(live) = entry.live.as_mut() else {
+            if timeout_ms > 0 {
+                thread::sleep(Duration::from_millis(timeout_ms));
+            }
+            return Ok(Vec::new());
+        };
 
-        let mut found = None;
-        if let Some(live) = entry.live.as_mut() {
-            let now = Instant::now();
-            let due = live.last_battery_at.is_none_or(|last| {
-                now.duration_since(last) >= Duration::from_secs(BATTERY_POLL_SECONDS)
-            });
-            if live.caps.battery && due {
-                if let Ok(battery) = live.device.battery() {
+        // Real notifications first: wait out the requested timeout for one,
+        // reserving time for the fallback poll when one is due so the whole
+        // reply stays inside the host's timeout plus its grace period.
+        let due_at_entry = battery_poll_due(live);
+        let wait_ms = if due_at_entry {
+            timeout_ms.saturating_sub(POLL_RESERVE_MS)
+        } else {
+            timeout_ms
+        };
+        let wait_deadline = Instant::now() + Duration::from_millis(wait_ms);
+        loop {
+            let remaining = wait_deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32;
+            match live.device.next_notification(remaining) {
+                Ok(Some(Notification::Battery(battery) | Notification::LegacyBattery(battery))) => {
                     let current = (battery.level, battery.charging);
-                    let changed = live.last_battery.is_some() && live.last_battery != Some(current);
+                    let changed = live.last_battery != Some(current);
                     live.last_battery = Some(current);
-                    live.last_battery_at = Some(now);
+                    live.last_battery_at = Some(Instant::now());
                     if changed {
-                        let mut data = Map::new();
-                        if let Some(percent) = battery.level {
-                            data.insert("percent".to_owned(), json!(percent));
-                        }
-                        data.insert("charging".to_owned(), json!(battery.charging));
-                        found = Some(Event {
-                            device: device_id,
-                            kind: EventKind::Battery,
-                            data: Value::Other(JsonValue::Object(data)),
-                            extra: Extra::new(),
-                        });
+                        return Ok(vec![battery_event(&device_id, &battery, "notification")]);
                     }
-                } else {
-                    live.last_battery_at = Some(now);
+                    // The device re-announced the state we already have;
+                    // keep waiting out the remaining budget.
                 }
+                Ok(Some(Notification::Wireless(status))) => {
+                    return Ok(vec![wireless_event(&device_id, &status)]);
+                }
+                Ok(Some(Notification::DivertedButtons(slots))) => {
+                    return Ok(vec![buttons_event(&device_id, slots)]);
+                }
+                Ok(None) => break,
+                Err(HidppError::PermissionDenied) => {
+                    return Err(ModuleError::Busy(
+                        "permission denied opening the device".to_owned(),
+                    ));
+                }
+                Err(_) => break,
+            }
+            if Instant::now() >= wait_deadline {
+                break;
             }
         }
 
-        if let Some(event) = found {
-            return Ok(vec![event]);
-        }
-        if timeout_ms > 0 {
-            thread::sleep(Duration::from_millis(timeout_ms));
+        // Fallback: poll the battery only when no notification arrived and
+        // the poll interval has elapsed.
+        if battery_poll_due(live)
+            && let Ok(battery) = live.device.battery()
+        {
+            let now = Instant::now();
+            let current = (battery.level, battery.charging);
+            let changed = live.last_battery.is_some() && live.last_battery != Some(current);
+            live.last_battery = Some(current);
+            live.last_battery_at = Some(now);
+            if changed {
+                return Ok(vec![battery_event(&device_id, &battery, "poll")]);
+            }
+        } else if battery_poll_due(live) {
+            live.last_battery_at = Some(Instant::now());
         }
         Ok(Vec::new())
+    }
+}
+
+/// Whether the fallback battery poll is due for this device.
+fn battery_poll_due(live: &Live) -> bool {
+    live.caps.battery
+        && live
+            .last_battery_at
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(BATTERY_POLL_SECONDS))
+}
+
+fn battery_event(device: &str, battery: &BatteryStatus, source: &str) -> Event {
+    let mut data = Map::new();
+    if let Some(percent) = battery.level {
+        data.insert("percent".to_owned(), json!(percent));
+    }
+    data.insert("charging".to_owned(), json!(battery.charging));
+    data.insert("source".to_owned(), json!(source));
+    Event {
+        device: device.to_owned(),
+        kind: EventKind::Battery,
+        data: Value::Other(JsonValue::Object(data)),
+        extra: Extra::new(),
+    }
+}
+
+fn wireless_event(device: &str, status: &WirelessStatus) -> Event {
+    Event {
+        device: device.to_owned(),
+        kind: EventKind::Connection,
+        data: Value::Other(json!({
+            "status": status.status,
+            "request": status.request,
+            "reason": status.reason,
+            "source": "notification",
+        })),
+        extra: Extra::new(),
+    }
+}
+
+fn buttons_event(device: &str, slots: [u16; 4]) -> Event {
+    let controls: Vec<u16> = slots.into_iter().filter(|cid| *cid != 0).collect();
+    Event {
+        device: device.to_owned(),
+        kind: EventKind::Other("buttons".to_owned()),
+        data: Value::Other(json!({
+            "controls": controls,
+            "source": "notification",
+        })),
+        extra: Extra::new(),
     }
 }
 
@@ -1519,6 +1606,58 @@ mod tests {
         let value = led_json(&state);
         assert_eq!(value["logo"]["effect"], "fixed");
         assert_eq!(value["logo"]["color"], "#010203");
+    }
+
+    #[test]
+    fn battery_event_carries_percent_charging_and_source() {
+        let battery = BatteryStatus {
+            level: Some(87),
+            level_flags: 8,
+            status: 1,
+            charging: true,
+            external_power: true,
+        };
+        let event = battery_event("dev-1", &battery, "notification");
+        assert_eq!(event.device, "dev-1");
+        assert_eq!(event.kind, EventKind::Battery);
+        let data = serde_json::to_value(&event.data).unwrap();
+        assert_eq!(data["percent"], 87);
+        assert_eq!(data["charging"], true);
+        assert_eq!(data["source"], "notification");
+
+        let unknown = BatteryStatus {
+            level: None,
+            ..battery
+        };
+        let data = serde_json::to_value(&battery_event("dev-1", &unknown, "poll").data).unwrap();
+        assert!(data.get("percent").is_none(), "unknown level stays absent");
+        assert_eq!(data["source"], "poll");
+    }
+
+    #[test]
+    fn wireless_and_buttons_events_keep_their_raw_facts() {
+        let wireless = wireless_event(
+            "dev-1",
+            &WirelessStatus {
+                status: 1,
+                request: 1,
+                reason: 1,
+            },
+        );
+        assert_eq!(wireless.kind, EventKind::Connection);
+        let data = serde_json::to_value(&wireless.data).unwrap();
+        assert_eq!(data["status"], 1);
+        assert_eq!(data["request"], 1);
+        assert_eq!(data["reason"], 1);
+
+        let buttons = buttons_event("dev-1", [0x56, 0, 0x5a, 0]);
+        assert_eq!(buttons.kind, EventKind::Other("buttons".to_owned()));
+        let data = serde_json::to_value(&buttons.data).unwrap();
+        assert_eq!(data["controls"], json!([86, 90]));
+
+        let released = buttons_event("dev-1", [0, 0, 0, 0]);
+        let data = serde_json::to_value(&released.data).unwrap();
+        assert_eq!(data["controls"], json!([]));
     }
 
     #[test]
