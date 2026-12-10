@@ -104,6 +104,15 @@ def main():
                             )
                             extracted = os.path.join(tmpdir, member)
                             if os.path.exists(extracted):
+                                # The definition is GLOBAL HIDDEN; Arch's
+                                # ld.lld will not bind it to the reference.
+                                # Globalize it on our extracted copy.
+                                subprocess.run(
+                                    ["objcopy",
+                                     "--globalize-symbol=ring_core_0_17_14__OPENSSL_cpuid_setup",
+                                     extracted],
+                                    capture_output=True, check=False,
+                                )
                                 extracted_objs.append(extracted)
     if extracted_objs:
         out[2 + len(head):2 + len(head)] = ["--allow-multiple-definition"] + extracted_objs
