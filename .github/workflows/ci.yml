@@ -113,7 +113,9 @@ jobs:
           cp target/release/logitech-hidpp modules/logitech-hidpp/bin/
           cp target/release/razer-laptop modules/razer-laptop/bin/
       - name: package
-        run: bash packaging/linux/package.sh --bin target/release/charlotte --out dist --version "${GITHUB_REF_NAME:-0.1.0}"
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          bash packaging/linux/package.sh --bin target/release/charlotte --out dist --version "$version"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-portable
