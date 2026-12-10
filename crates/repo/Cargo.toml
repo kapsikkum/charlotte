@@ -12,7 +12,7 @@ serde_json = { workspace = true }
 sha2 = "0.10"
 tar = "0.4"
 toml = { workspace = true }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 zstd = "0.13"
 
 [dev-dependencies]
