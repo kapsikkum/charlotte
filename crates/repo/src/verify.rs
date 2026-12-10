@@ -2,6 +2,8 @@
 
 use ed25519_dalek::{Signature as Ed25519Signature, Verifier, VerifyingKey};
 
+use semver::{Version, VersionReq};
+
 use crate::error::RepoError;
 use crate::index::{Asset, Index, KeyEntry, Signature};
 use crate::util::{base64_decode, parse_rfc3339, sha256_hex};
@@ -44,6 +46,12 @@ pub struct PinnedKey {
     pub id: String,
     /// Raw 32-byte Ed25519 public key.
     pub public_key: [u8; 32],
+    /// Refused even though pinned.
+    pub revoked: bool,
+    /// Unix seconds before which the key must not be used, if any.
+    pub not_before: Option<u64>,
+    /// Unix seconds at and after which the key must not be used, if any.
+    pub not_after: Option<u64>,
 }
 
 impl PinnedKey {
@@ -52,6 +60,9 @@ impl PinnedKey {
         Self {
             id: id.into(),
             public_key,
+            revoked: false,
+            not_before: None,
+            not_after: None,
         }
     }
 
@@ -71,7 +82,21 @@ impl KeyEntry {
         if self.algorithm != "ed25519" {
             return Err(RepoError::Malformed("key.algorithm"));
         }
-        PinnedKey::from_base64(self.id.clone(), &self.public_key)
+        let not_before = match &self.not_before {
+            Some(value) => {
+                Some(parse_rfc3339(value).ok_or(RepoError::Malformed("key.not_before"))?)
+            }
+            None => None,
+        };
+        let not_after = match &self.not_after {
+            Some(value) => Some(parse_rfc3339(value).ok_or(RepoError::Malformed("key.not_after"))?),
+            None => None,
+        };
+        let mut pinned = PinnedKey::from_base64(self.id.clone(), &self.public_key)?;
+        pinned.revoked = self.revoked;
+        pinned.not_before = not_before;
+        pinned.not_after = not_after;
+        Ok(pinned)
     }
 }
 
@@ -87,12 +112,15 @@ impl Signature {
 ///
 /// Check order:
 /// 1. At least one signature by a pinned key id verifies over `bytes`.
+///    Revoked keys and keys outside their `[not_before, not_after]` window at
+///    `now_unix` never verify (a `None` bound is open).
 /// 2. JSON parses.
 /// 3. `schema_version == 1`.
 /// 4. `repo.id` is non-empty.
 /// 5. `expires` parses and `now_unix < expires`.
 /// 6. `sequence >= min_sequence`, when the caller has one.
-/// 7. Every asset has a lowercase hex SHA-256 and a size in range.
+/// 7. Every asset has a lowercase hex SHA-256 and a size in range, every
+///    module version parses as semver, and every revocation range parses.
 ///
 /// `min_sequence` should come from the core's persisted state, never from the
 /// fetched index.
@@ -109,6 +137,9 @@ pub fn verify_index(
         let Some(key) = pinned.iter().find(|key| key.id == signature.key_id) else {
             continue;
         };
+        if !key_valid_at(key, now_unix) {
+            continue;
+        }
         saw_pinned_key = true;
         if pinned_key_verifies(bytes, &signature.signature, key) {
             verified = true;
@@ -147,7 +178,16 @@ pub fn verify_index(
         _ => {}
     }
 
+    for revocation in &index.revoked {
+        if VersionReq::parse(&revocation.range).is_err() {
+            return Err(RepoError::Malformed("revoked.range"));
+        }
+    }
+
     for module in &index.modules {
+        if Version::parse(&module.version).is_err() {
+            return Err(RepoError::Malformed("module.version"));
+        }
         for asset in &module.assets {
             if !is_lowercase_sha256(&asset.sha256) {
                 return Err(RepoError::Malformed("asset.sha256"));
@@ -192,6 +232,7 @@ pub fn verify_asset_signature(
     asset_bytes: &[u8],
     asset: &Asset,
     pinned: &[PinnedKey],
+    now_unix: u64,
 ) -> Result<(), RepoError> {
     if asset.signature.trim().is_empty() {
         return Err(RepoError::MissingSignature);
@@ -200,12 +241,31 @@ pub fn verify_asset_signature(
     let signature: [u8; 64] = raw.try_into().map_err(|_| RepoError::BadAssetSignature)?;
     if pinned
         .iter()
+        .filter(|key| key_valid_at(key, now_unix))
         .any(|key| pinned_key_verifies(asset_bytes, &signature, key))
     {
         Ok(())
     } else {
         Err(RepoError::BadAssetSignature)
     }
+}
+
+/// A pinned key verifies only while not revoked and inside its window.
+fn key_valid_at(key: &PinnedKey, now_unix: u64) -> bool {
+    if key.revoked {
+        return false;
+    }
+    if let Some(from) = key.not_before
+        && now_unix < from
+    {
+        return false;
+    }
+    if let Some(until) = key.not_after
+        && now_unix >= until
+    {
+        return false;
+    }
+    true
 }
 
 fn pinned_key_verifies(bytes: &[u8], signature: &[u8; 64], key: &PinnedKey) -> bool {

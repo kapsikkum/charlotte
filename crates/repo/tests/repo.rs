@@ -7,8 +7,9 @@ use rand_core::OsRng;
 use serde_json::{Value, json};
 
 use charlotte_repo::{
-    Asset, DetachedSig, Index, ModuleEntry, PinnedKey, RepoError, base64_encode, install_archive,
-    is_revoked, parse_rfc3339, sha256_hex, verify_asset, verify_asset_signature, verify_index,
+    Asset, DetachedSig, Index, KeyEntry, ModuleEntry, PinnedKey, RepoError, Revocation,
+    base64_encode, install_archive, is_revoked, parse_rfc3339, sha256_hex, verify_asset,
+    verify_asset_signature, verify_index,
 };
 
 const KEY_ID: &str = "official-2026";
@@ -259,7 +260,8 @@ fn revocation_ranges_match_and_unmatch() {
         json!([
             { "id": "alpha", "range": "<0.2.1", "reason": "dpi" },
             { "id": "beta", "range": "=0.1.4" },
-            { "id": "gamma", "range": ">=1.0.0, <1.1.0", "reason": "abi" }
+            { "id": "gamma", "range": ">=1.0.0, <1.1.0", "reason": "abi" },
+            { "id": "pre", "range": ">=1.0.0-alpha, <1.0.0" }
         ]),
     ))
     .unwrap();
@@ -279,6 +281,159 @@ fn revocation_ranges_match_and_unmatch() {
 
     assert!(is_revoked(&index, "delta", "0.2.0").is_none());
     assert!(is_revoked(&index, "alpha", "not-semver").is_none());
+
+    // No '-' in the range: compare the release tuple, prerelease stripped.
+    assert!(is_revoked(&index, "alpha", "0.2.0-rc.1").is_some());
+    assert!(is_revoked(&index, "alpha", "0.2.1-rc.1").is_none());
+    // '-' in the range: match the prerelease version as-is.
+    assert!(is_revoked(&index, "pre", "1.0.0-beta").is_some());
+    assert!(is_revoked(&index, "pre", "0.9.9").is_none());
+}
+
+#[test]
+fn key_lifecycle_is_enforced() {
+    let (signing, pinned) = keypair();
+    let value = base_index(42, json!([]), json!([]));
+    let (bytes, signature) = signed(&value, &signing);
+
+    let mut revoked = pinned.clone();
+    revoked.revoked = true;
+    assert!(matches!(
+        verify_index(
+            &bytes,
+            std::slice::from_ref(&signature),
+            &[revoked],
+            valid_now(),
+            None
+        ),
+        Err(RepoError::UnknownKey)
+    ));
+
+    let mut not_yet = pinned.clone();
+    not_yet.not_before = Some(valid_now() + 1);
+    assert!(matches!(
+        verify_index(
+            &bytes,
+            std::slice::from_ref(&signature),
+            &[not_yet],
+            valid_now(),
+            None
+        ),
+        Err(RepoError::UnknownKey)
+    ));
+
+    let mut expired = pinned.clone();
+    expired.not_after = Some(valid_now());
+    assert!(matches!(
+        verify_index(
+            &bytes,
+            std::slice::from_ref(&signature),
+            &[expired],
+            valid_now(),
+            None
+        ),
+        Err(RepoError::UnknownKey)
+    ));
+
+    // Inside the window (inclusive lower bound) still verifies.
+    let mut in_window = pinned.clone();
+    in_window.not_before = Some(valid_now());
+    in_window.not_after = Some(valid_now() + 1);
+    assert!(verify_index(&bytes, &[signature], &[in_window], valid_now(), None).is_ok());
+}
+
+#[test]
+fn key_entry_lifecycle_converts_to_pinned() {
+    let (_, pinned) = keypair();
+    let entry = KeyEntry {
+        id: KEY_ID.to_string(),
+        algorithm: "ed25519".to_string(),
+        public_key: base64_encode(&pinned.public_key),
+        not_before: Some("2026-01-01T00:00:00Z".to_string()),
+        not_after: Some("2027-01-01T00:00:00Z".to_string()),
+        revoked: true,
+    };
+    let converted = entry.to_pinned().unwrap();
+    assert!(converted.revoked);
+    assert_eq!(converted.not_before, parse_rfc3339("2026-01-01T00:00:00Z"));
+    assert_eq!(converted.not_after, parse_rfc3339("2027-01-01T00:00:00Z"));
+
+    // Old entries without lifecycle fields parse with open defaults.
+    let bare: KeyEntry =
+        serde_json::from_value(json!({ "id": KEY_ID, "algorithm": "ed25519", "public_key": base64_encode(&pinned.public_key) }))
+            .unwrap();
+    let converted = bare.to_pinned().unwrap();
+    assert!(!converted.revoked);
+    assert_eq!(converted.not_before, None);
+    assert_eq!(converted.not_after, None);
+
+    let bad = KeyEntry {
+        not_before: Some("not-a-date".to_string()),
+        ..entry
+    };
+    assert!(matches!(
+        bad.to_pinned(),
+        Err(RepoError::Malformed("key.not_before"))
+    ));
+}
+
+#[test]
+fn malformed_revoked_range_and_module_version_fail() {
+    let (signing, pinned) = keypair();
+    let value = base_index(
+        42,
+        json!([]),
+        json!([{ "id": "demo", "range": "not a range!!" }]),
+    );
+    let (bytes, signature) = signed(&value, &signing);
+    assert!(matches!(
+        verify_index(
+            &bytes,
+            &[signature],
+            std::slice::from_ref(&pinned),
+            valid_now(),
+            None
+        ),
+        Err(RepoError::Malformed("revoked.range"))
+    ));
+
+    let modules = json!([{
+        "id": "demo", "name": "Demo", "version": "not-semver", "abi": 1,
+        "os": ["linux"], "arch": ["x86_64"], "license": "MIT",
+        "provenance": { "cleanroom": true },
+        "assets": [{
+            "os": "linux", "arch": "x86_64",
+            "url": "https://modules.charlotte.dev/demo.tar.zst",
+            "size": 5, "sha256": sha256_hex(b"hello"), "signature": "AAAA"
+        }]
+    }]);
+    let value = base_index(42, modules, json!([]));
+    let (bytes, signature) = signed(&value, &signing);
+    assert!(matches!(
+        verify_index(&bytes, &[signature], &[pinned], valid_now(), None),
+        Err(RepoError::Malformed("module.version"))
+    ));
+}
+
+#[test]
+fn asset_signature_key_lifecycle_is_enforced() {
+    let (signing, pinned) = keypair();
+    let bytes = b"archive bytes";
+    let asset = asset_for(bytes, &signing);
+
+    let mut revoked = pinned.clone();
+    revoked.revoked = true;
+    assert!(matches!(
+        verify_asset_signature(bytes, &asset, &[revoked], valid_now()),
+        Err(RepoError::BadAssetSignature)
+    ));
+
+    let mut expired = pinned;
+    expired.not_after = Some(valid_now());
+    assert!(matches!(
+        verify_asset_signature(bytes, &asset, &[expired], valid_now()),
+        Err(RepoError::BadAssetSignature)
+    ));
 }
 
 fn module_entry(id: &str, version: &str) -> ModuleEntry {
@@ -343,9 +498,21 @@ fn tar_with_raw_name(name: &[u8], data: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn staging(dest: &Path, id: &str, version: &str) -> PathBuf {
-    dest.join(".staging")
-        .join(format!("{id}-{version}-{}", std::process::id()))
+/// The staging dir may exist after an install, but must hold nothing.
+fn staging_left(dest: &Path) -> bool {
+    match fs::read_dir(dest.join(".staging")) {
+        Err(_) => false,
+        Ok(mut entries) => entries.next().is_some(),
+    }
+}
+
+fn test_index(entry: &ModuleEntry, asset: &Asset) -> Index {
+    let mut listed = entry.clone();
+    listed.assets = vec![asset.clone()];
+    Index {
+        modules: vec![listed],
+        ..Index::default()
+    }
 }
 
 fn asset_for(archive: &[u8], signing: &SigningKey) -> Asset {
@@ -382,9 +549,10 @@ fn installs_zstd_archive_and_records_previous() {
     let archive = zstd::stream::encode_all(&tar[..], 3).unwrap();
     let (signing, pinned) = keypair();
     let asset = asset_for(&archive, &signing);
+    let entry = module_entry(id, new);
+    let index = test_index(&entry, &asset);
 
-    let installed =
-        install_archive(&archive, &module_entry(id, new), &asset, &[pinned], dest, 0).unwrap();
+    let installed = install_archive(&archive, &entry, &asset, &index, &[pinned], dest, 0).unwrap();
 
     assert_eq!(installed.id, id);
     assert_eq!(installed.version, new);
@@ -402,7 +570,7 @@ fn installs_zstd_archive_and_records_previous() {
     assert_eq!(state["active"], new);
     assert_eq!(state["previous"], old);
 
-    assert!(!staging(dest, id, new).exists());
+    assert!(!staging_left(dest));
     assert!(dest.join(id).join(old).is_dir());
 }
 
@@ -414,16 +582,11 @@ fn plain_tar_fallback_installs() {
     let tar = tar_with(&[("module.toml", manifest(id, version).as_bytes())]);
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
+    let entry = module_entry(id, version);
+    let index = test_index(&entry, &asset);
 
-    let installed = install_archive(
-        &tar,
-        &module_entry(id, version),
-        &asset,
-        &[pinned],
-        temp.path(),
-        0,
-    )
-    .unwrap();
+    let installed =
+        install_archive(&tar, &entry, &asset, &index, &[pinned], temp.path(), 0).unwrap();
     assert_eq!(installed.version, version);
     assert!(installed.previous.is_none());
     let state: Value =
@@ -442,11 +605,12 @@ fn rejects_path_traversal() {
     let tar = tar_with_raw_name(b"../escape", b"pwn");
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
+    let entry = module_entry(id, version);
+    let index = test_index(&entry, &asset);
 
-    let err =
-        install_archive(&tar, &module_entry(id, version), &asset, &[pinned], dest, 0).unwrap_err();
+    let err = install_archive(&tar, &entry, &asset, &index, &[pinned], dest, 0).unwrap_err();
     assert!(matches!(err, RepoError::Archive("unsafe path")), "{err}");
-    assert!(!staging(dest, id, version).exists());
+    assert!(!staging_left(dest));
     assert!(!dest.join("escape").exists());
 }
 
@@ -459,14 +623,15 @@ fn rejects_symlink_entries() {
     let tar = tar_with_symlink();
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
+    let entry = module_entry(id, version);
+    let index = test_index(&entry, &asset);
 
-    let err =
-        install_archive(&tar, &module_entry(id, version), &asset, &[pinned], dest, 0).unwrap_err();
+    let err = install_archive(&tar, &entry, &asset, &index, &[pinned], dest, 0).unwrap_err();
     assert!(
         matches!(err, RepoError::Archive("unsupported entry type")),
         "{err}"
     );
-    assert!(!staging(dest, id, version).exists());
+    assert!(!staging_left(dest));
 }
 
 #[test]
@@ -488,14 +653,15 @@ fn rejects_too_many_entries() {
     let tar = builder.into_inner().unwrap();
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
+    let entry = module_entry(id, version);
+    let index = test_index(&entry, &asset);
 
-    let err =
-        install_archive(&tar, &module_entry(id, version), &asset, &[pinned], dest, 0).unwrap_err();
+    let err = install_archive(&tar, &entry, &asset, &index, &[pinned], dest, 0).unwrap_err();
     assert!(
         matches!(err, RepoError::Archive("too many entries")),
         "{err}"
     );
-    assert!(!staging(dest, id, version).exists());
+    assert!(!staging_left(dest));
 }
 
 #[test]
@@ -514,11 +680,12 @@ fn rejects_manifest_mismatch_and_keeps_state() {
     let tar = tar_with(&[("module.toml", manifest("other", new).as_bytes())]);
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
-    let err =
-        install_archive(&tar, &module_entry(id, new), &asset, &[pinned], dest, 0).unwrap_err();
+    let entry = module_entry(id, new);
+    let index = test_index(&entry, &asset);
+    let err = install_archive(&tar, &entry, &asset, &index, &[pinned], dest, 0).unwrap_err();
 
     assert!(matches!(err, RepoError::Mismatch), "{err}");
-    assert!(!staging(dest, id, new).exists());
+    assert!(!staging_left(dest));
     assert!(!dest.join(id).join(new).exists());
     assert_eq!(fs::read_to_string(&state_path).unwrap(), original);
 }
@@ -531,21 +698,15 @@ fn rejects_missing_manifest() {
     let tar = tar_with(&[("README.md", b"no manifest")]);
     let (signing, pinned) = keypair();
     let asset = asset_for(&tar, &signing);
+    let entry = module_entry(id, version);
+    let index = test_index(&entry, &asset);
 
-    let err = install_archive(
-        &tar,
-        &module_entry(id, version),
-        &asset,
-        &[pinned],
-        temp.path(),
-        0,
-    )
-    .unwrap_err();
+    let err = install_archive(&tar, &entry, &asset, &index, &[pinned], temp.path(), 0).unwrap_err();
     assert!(
         matches!(err, RepoError::Archive("module.toml missing")),
         "{err}"
     );
-    assert!(!staging(temp.path(), id, version).exists());
+    assert!(!staging_left(temp.path()));
 }
 
 #[test]
@@ -553,19 +714,21 @@ fn asset_signature_tamper_and_missing_fail() {
     let (signing, pinned) = keypair();
     let bytes = b"archive bytes";
     let asset = asset_for(bytes, &signing);
-    assert!(verify_asset_signature(bytes, &asset, std::slice::from_ref(&pinned)).is_ok());
+    assert!(
+        verify_asset_signature(bytes, &asset, std::slice::from_ref(&pinned), valid_now()).is_ok()
+    );
 
     let mut tampered = asset.clone();
     tampered.signature = base64_encode(&signing.sign(b"different bytes").to_bytes());
     assert!(matches!(
-        verify_asset_signature(bytes, &tampered, std::slice::from_ref(&pinned)),
+        verify_asset_signature(bytes, &tampered, std::slice::from_ref(&pinned), valid_now()),
         Err(RepoError::BadAssetSignature)
     ));
 
     let mut missing = asset;
     missing.signature.clear();
     assert!(matches!(
-        verify_asset_signature(bytes, &missing, &[pinned]),
+        verify_asset_signature(bytes, &missing, &[pinned], valid_now()),
         Err(RepoError::MissingSignature)
     ));
 }
@@ -578,7 +741,7 @@ fn asset_signed_by_unpinned_key_fails() {
     let asset = asset_for(bytes, &stranger);
 
     assert!(matches!(
-        verify_asset_signature(bytes, &asset, &[pinned]),
+        verify_asset_signature(bytes, &asset, &[pinned], valid_now()),
         Err(RepoError::BadAssetSignature)
     ));
 }
@@ -593,11 +756,82 @@ fn install_verifies_asset_before_staging() {
     let (signing, pinned) = keypair();
     let mut asset = asset_for(&tar, &signing);
     asset.signature = base64_encode(&signing.sign(b"different bytes").to_bytes());
+    let entry = module_entry(id, version);
+    let index = test_index(&entry, &asset);
 
     let err =
-        install_archive(&tar, &module_entry(id, version), &asset, &[pinned], dest, 0).unwrap_err();
+        install_archive(&tar, &entry, &asset, &index, &[pinned], dest, valid_now()).unwrap_err();
     assert!(matches!(err, RepoError::BadAssetSignature), "{err}");
-    assert!(!staging(dest, id, version).exists());
+    assert!(!staging_left(dest));
     assert!(!dest.join(".staging").exists());
     assert!(!dest.join(id).exists());
+}
+
+#[test]
+fn install_rejects_unlisted_and_revoked_entries() {
+    let temp = TempDir::new();
+    let dest = temp.path();
+    let id = "demo";
+    let version = "1.0.0";
+    let tar = tar_with(&[("module.toml", manifest(id, version).as_bytes())]);
+    let (signing, pinned) = keypair();
+    let asset = asset_for(&tar, &signing);
+    let entry = module_entry(id, version);
+
+    let unlisted = Index::default();
+    let err = install_archive(
+        &tar,
+        &entry,
+        &asset,
+        &unlisted,
+        std::slice::from_ref(&pinned),
+        dest,
+        0,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, RepoError::Malformed("index.modules")),
+        "{err}"
+    );
+    assert!(!dest.join(id).exists());
+
+    let mut revoked_index = test_index(&entry, &asset);
+    revoked_index.revoked = vec![Revocation {
+        id: id.to_string(),
+        range: "=1.0.0".to_string(),
+        reason: None,
+    }];
+    let err =
+        install_archive(&tar, &entry, &asset, &revoked_index, &[pinned], dest, 0).unwrap_err();
+    assert!(
+        matches!(err, RepoError::Malformed("module.revoked")),
+        "{err}"
+    );
+    assert!(!dest.join(id).exists());
+    assert!(!dest.join(".staging").exists());
+}
+
+#[test]
+fn install_rejects_invalid_active_state() {
+    let temp = TempDir::new();
+    let dest = temp.path();
+    let id = "demo";
+    let version = "1.0.0";
+
+    fs::create_dir_all(dest.join(id)).unwrap();
+    let state_path = dest.join(id).join("state.json");
+    let original = r#"{"active":"../evil","previous":null}"#;
+    fs::write(&state_path, original).unwrap();
+
+    let tar = tar_with(&[("module.toml", manifest(id, version).as_bytes())]);
+    let (signing, pinned) = keypair();
+    let asset = asset_for(&tar, &signing);
+    let entry = module_entry(id, version);
+    let index = test_index(&entry, &asset);
+
+    let err = install_archive(&tar, &entry, &asset, &index, &[pinned], dest, 0).unwrap_err();
+    assert!(matches!(err, RepoError::Malformed("state.active")), "{err}");
+    assert!(!staging_left(dest));
+    assert!(!dest.join(id).join(version).exists());
+    assert_eq!(fs::read_to_string(&state_path).unwrap(), original);
 }
