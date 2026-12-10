@@ -20,7 +20,8 @@ for i, arg in enumerate(args):
 for special in ("-Wl,-Bstatic", "-Wl,-Bdynamic", "-o"):
     if special in args:
         parts.append("%s@%d" % (special, args.index(special)))
-print("ZSUMMARY:" + ";".join(parts), file=sys.stderr)
+if len(args) > 300:
+    print("ZSUMMARY:" + ";".join(parts), file=sys.stderr)
 out = list(args)
 try:
     start = args.index("-Wl,-Bstatic")
