@@ -250,7 +250,15 @@ same job. The plan's import-table assertion
 
 ## Untested on this host
 
-`package.sh` is exercised with `/bin/true` as a stand-in binary. The PowerShell
-script and the Inno Setup script were not executed: this host has no Windows,
-no `pwsh`, and no Inno Setup compiler. AppImage construction is skipped unless
-`appimagetool` is installed.
+`package.sh` is exercised with `/bin/true` as a stand-in binary.
+
+- Windows portable: `packaging/windows/portable.ps1` runs in the `windows`
+  job of `.github/workflows/release.yml`, gated on a new version being
+  released (`create == 'true'`).
+- Inno Setup: no workflow runs `iscc`; the installer build has not been
+  executed in CI (`.github/workflows/ci.yml` and `release.yml` contain no
+  `iscc` step).
+- AppImage: the `appimage` job in `.github/workflows/ci.yml` runs
+  `package.sh` without installing `appimagetool`, so AppImage construction is
+  skipped there (`package.sh` prints `skip: appimagetool not found` and still
+  produces the tarball). It builds only when `appimagetool` is on `PATH`.

@@ -1,8 +1,11 @@
 # HID++ 2.0 support
 
-Status: implemented against public protocol references. Per-key lighting
-(`0x8080`) was **verified on a real G512 on 2026-12-10** (probe, one-key
-write with read-back, and restore); the rest is not yet verified on hardware.
+Status: implemented against public protocol references. The `0x8100`
+onboard-profile path has been verified on a real G502 HERO (2026-12-09; see
+`modules/logitech-hidpp/CLEANROOM.md`), and per-key lighting (`0x8080`) was
+verified on a real G512 on 2026-12-10 (probe, one-key write with read-back,
+and restore). Other features are implemented from public layouts and gated
+on probe answers; §6 lists what remains unverified.
 This document records what the code does, which function numbers it uses, and
 which parts are inferred.
 
@@ -113,10 +116,10 @@ Solaar's `ReportRate` uses the same direction. The task brief listed
 is **not** used here.
 
 **Caveat:** in current Solaar feature maps `0x1814` is `CHANGE_HOST`; adjustable
-report rate is `0x8060`. This module follows the brief and probes `0x1814`. If
-fn 1 does not return one of the four known rate codes, the setting is absent
-rather than exposing nonsense. A future revision should probe `0x8060` as well
-once hardware confirms which feature the G502 X / G512 answer.
+report rate is `0x8060`. The code probes `0x1814` first, then `0x8060`
+(`crates/hidpp/src/features/report_rate.rs`). If fn 1 does not return one of
+the four known rate codes, the setting is absent rather than exposing nonsense.
+On the attached units both answer report rate via the `0x8060` read path (see §6).
 
 ### `0x2201` ADJUSTABLE_DPI
 
@@ -226,6 +229,22 @@ Used only when `0x8070` is absent.
 - Read-only in this module. `setCidReporting` is deliberately not implemented
   because the mapping/divert layout is not certain enough to write safely.
 
+### `0x8100` ONBOARD_PROFILES
+
+Implemented in `crates/hidpp/src/features/onboard.rs` and surfaced by
+`modules/logitech-hidpp/src/profiles.rs` as `onboard.buttons` and
+`onboard.macros`.
+
+- Function numbers: fn 0 description, fn 1 set mode, fn 2 get mode, fn 3 set
+  profile, fn 4 get profile, fn 5 memory read, fn 6 memory write start,
+  fn 7 memory write chunk (16 bytes), fn 8 memory write end.
+- Sector 0 is never written. Every write is read back and compared before it
+  is reported done. A setting is shown only when probing proves profile
+  format 2 / macro format 1, onboard mode is active, and the active profile
+  sector is CRC-clean.
+- Verified on a real G502 HERO on 2026-12-09, including macro execution;
+  see `modules/logitech-hidpp/CLEANROOM.md`.
+
 ## 4. Static descriptor table
 
 `charlotte_hidpp::descriptor` contains only the data the device cannot provide.
@@ -271,6 +290,8 @@ Settings are generated only from probed features:
 | `lighting.brightness` | slider | `0x1300`, only if `0x8070` absent |
 | `buttons.count` | readout | `0x1b04` |
 | `buttons.map` | buttons, read-only | `0x1b04` |
+| `onboard.buttons` | buttons | `0x8100`, only when the onboard probe succeeds |
+| `onboard.macros` | `macro_editor` (other kind) | `0x8100`, only when the onboard probe succeeds |
 
 Panels are emitted in class-appropriate order: Lighting, Performance
 (DPI/rate), Buttons, Device (battery/firmware). Empty panels are omitted.
@@ -308,11 +329,25 @@ otherwise the reply is `{"timeout":true}`.
 ## 6. Not implemented / unverified
 
 - No HID++ 1.0 support, no receiver pairing, no slot walk beyond `0x00`/`0xff`.
-- No `0x8081` per-key lighting (the G512 answers `0x8080` instead; see above),
-  `0x8060` report rate, onboard profiles, macros, EQ/audio, or firmware updates.
-- No HID++ notification reading on the interrupt pipe. `events` polls battery as
-  a fallback; real notifications are not parsed.
+- No `0x8081` per-key lighting (the G512 answers `0x8080` instead; see
+  above — per-key is emitted as `lighting.keys` from the `0x8080` probe),
+  no EQ/audio, and no firmware updates.
+- `0x8060` report rate is implemented as a fallback after `0x1814`
+  (`crates/hidpp/src/features/report_rate.rs`); on the attached G502 X and
+  G512 both answer via the `0x8060` read path.
+- Onboard profiles and macros **are** implemented (`0x8100`; see §3
+  `0x8100` ONBOARD_PROFILES and `modules/logitech-hidpp/src/profiles.rs`).
+- `0x1b04` is read-only: `setCidReporting` is not implemented
+  (`crates/hidpp/src/features/controls.rs`).
+- No HID++ notification reading on the interrupt pipe. `events` polls battery
+  at most once per 5 seconds as a fallback (`modules/logitech-hidpp/src/main.rs`);
+  real notifications are not parsed.
 - No store-and-forward retry policy. One request is in flight per device.
-- Apart from the `0x8080` G512 verification above (and the onboard-profile
-  work recorded in the module clean-room notes), nothing has run against a
-  real G502 X, G512 or G933. Build and tests use a fake transport.
+- Hardware has run: the `0x8100` path was verified on a real G502 HERO on
+  2026-12-09 (`modules/logitech-hidpp/CLEANROOM.md`). Against the attached
+  G502 X (`046d:c099`) and G512 (`046d:c33c`), DPI set/read-back on the G502 X
+  and lighting modes (fixed/breathing/cycle/off, each read back) on the G512
+  were live-verified in Dec 2026, and G512 per-key (`0x8080`) writes were
+  verified with read-back and restore on 2026-12-10; `docs/FINDINGS-logitech.md`
+  (2026-12-04) records the earlier enumeration for those three units. The
+  G933 remains unverified.

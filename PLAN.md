@@ -751,8 +751,8 @@ Decide before the milestone named:
 
 ## 9. Implementation status
 
-Last verified: 2026-12-04, `cargo test --workspace --exclude charlotte-app`
-= 131 passed. UI crate builds separately under Slint 1.19.
+Status against the current tree. Run `just test` for the current test count;
+counts are not restated here.
 
 | Area | State | Crate / path |
 |---|---|---|
@@ -763,22 +763,34 @@ Last verified: 2026-12-04, `cargo test --workspace --exclude charlotte-app`
 | Protocol framing (Razer, HID++) | done, unit-tested only | `crates/codecs` |
 | Config, profiles, rules, history, guards | done | `crates/engine`, `docs/CONFIG.md` |
 | Repo tooling (keygen/sign/verify/build) | done, 11 Node tests | `tools/repo`, `docs/MODULE-REPO.md` |
-| Repo client (Rust verify/install) | done, 28 tests, incl. per-asset signature | `crates/repo`, `docs/REPO-CLIENT.md` |
-| UI shell + live modules | functional, apply wired; visual polish in progress | `crates/app` |
-| HID probe | enumeration verified on G502 X/G512/G933; feature walk blocked on hidraw permissions | `charlotte --probe` |
-| Razer module | implemented, 6 sim tests; no Razer hardware attached | `modules/razer-laptop` |
+| Repo client (Rust verify/install) | done, incl. per-asset signature; tests in `crates/repo/tests/repo.rs`; no network fetch (see Known gaps) | `crates/repo`, `docs/REPO-CLIENT.md` |
+| UI shell + live modules | functional, apply wired via worker thread; visual polish in progress. Single `charlotte` binary: no args starts the Slint window, CLI flags forward to `charlotte_core::run` | `crates/app` (`src/main.rs`, `src/worker.rs`) |
+| HID probe | enumeration recorded on G502 X/G512/G933 on 2026-12-04; that record predates the G502 HERO hardware run below | `charlotte --probe`, `docs/FINDINGS-logitech.md` |
+| Razer laptop module | implemented, sim-tested; unverified on Blade hardware | `modules/razer-laptop` (`CLEANROOM.md`) |
+| Razer keyboard / Kraken modules | implemented; each has its own hardware record in its `CLEANROOM.md` | `modules/razer-keyboard`, `modules/razer-kraken` |
 | Logitech RE | LGS 9.02.65 obtained, 90 device manifests, profile/keybind format decoded; G512/G502 X still need G HUB | `docs/FINDINGS-logitech.md` |
-| Logitech module | implemented, unit-tested; 0 hardware verification (hidraw blocked) | `modules/logitech-hidpp`, `crates/hidpp` |
+| Logitech module | implemented; `0x8100` onboard profiles, button bindings and macros verified on a real G502 HERO on 2026-12-09. G502 X DPI set/read-back and G512 lighting modes (fixed/breathing/cycle/off, all read back) were live-verified against the attached units in Dec 2026. Other settings are gated on probe answers; G933 remains unverified | `modules/logitech-hidpp`, `crates/hidpp` |
 | Wireframes | traced from product photos; noise cleanup in progress | `modules/*/wireframes`, `docs/WIREFRAMES.md` |
-| Packaging scripts (Linux tarball/AppImage, Windows zip/Inno) | done, smoke-tested with a stand-in binary | `packaging/` |
-| Tray, hotkeys, `--install-udev` | not started | `crates/platform` traits |
+| Packaging scripts (Linux tarball/AppImage, Windows zip/Inno) | done, smoke-tested with a stand-in binary; see `docs/PACKAGING.md` for what CI actually runs | `packaging/` |
+| Tray, hotkeys | not implemented (`close_to_tray` config toggle is reserved only) | `crates/app/src/state.rs` |
 
 Known gaps:
 
-- UI is a static shell: no module data, sliders are visual only, asset paths copied.
-- `charlotte` (CLI) and `charlotte-ui` are separate binaries; merge at integration.
-- Module host does not yet service `hid.*` calls from modules; `charlotte-hid` is
-  standalone.
-- Repo client is untrusted until its tests land; the Node tool already verifies.
-- Feature map for the three Logitech test devices is empty (see
-  `docs/FINDINGS-logitech.md` §0 for the permission unblock).
+- Tray and hotkeys: not implemented. The `close_to_tray` toggle in
+  `crates/app/src/state.rs` is reserved for a future tray integration.
+- Per-key lighting (`0x8081`): not implemented. The G512's 5x15 layout is in the
+  static descriptor only; no per-key setting is emitted.
+- Repo network fetch: open. `crates/repo` is inert by design (no network access,
+  no threads — `crates/repo/src/lib.rs`); no fetch implementation was found in
+  `crates/core` or `crates/app`.
+- G933: no hardware feature verification is recorded in-tree. Its descriptor
+  entry and zones come from vendor manifests (`modules/logitech-hidpp/CLEANROOM.md`).
+- Razer Blade (laptop module): unverified on hardware; tests use librazer's
+  simulated EC (`modules/razer-laptop/CLEANROOM.md`).
+- `0x1b04` controls are read-only: `setCidReporting` is deliberately not
+  implemented (`crates/hidpp/src/features/controls.rs`).
+- HID++ notifications are not parsed on the interrupt pipe; the Logitech
+  module's `events` polls battery at most once per 5 s and otherwise times out
+  (`modules/logitech-hidpp/src/main.rs`).
+- Module host does not service `hid.*` calls from modules; protocol v1 has no
+  HID RPC and modules open their own handles (`docs/MODULE-PROTOCOL.md` §10).
