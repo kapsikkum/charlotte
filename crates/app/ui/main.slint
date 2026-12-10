@@ -4,14 +4,27 @@
 // lays it out. Interactive controls call back into the host: sliders on
 // release, chips/toggles/colours immediately. Nothing is staged locally.
 
-import { ScrollView } from "std-widgets.slint";
-
-import { Palette } from "palette.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
 import { ActionPicker, MacroEditor, Editors, MacroEd, PickerState, UiChoice, UiStep } from "editors.slint";
-export { Palette, Editors, MacroEd, PickerState, UiChoice, UiStep }
+export { Editors, MacroEd, PickerState, UiChoice, UiStep }
 
-// Numbers typed into a slider's value field are parsed and range-checked by the
-// host (src/model.rs `parse_slider_entry`), so the rules live in one place.
+export global Palette {
+    in-out property <color> bg: #16181C;
+    in-out property <color> bg1: #1B1E23;
+    in-out property <color> panel: #1B1E23;
+    in-out property <color> bg2: #20242A;
+    in-out property <color> bg3: #252A31;
+    in-out property <color> line: #292E36;
+    in-out property <color> line2: #343A44;
+    in-out property <color> text: #E7EAEE;
+    in-out property <color> muted: #9098A3;
+    in-out property <color> dim: #6B7480;
+    in-out property <color> accent: #D9A441;
+    in-out property <color> accent-hi: #F6D27A;
+    in-out property <color> danger: #E5484D;
+    in-out property <color> ok: #7FB069;
+}
+
 // True while the user is mid-gesture in a setting (dragging a slider or typing
 // in a field); the host pauses live refresh then so it never fights the user.
 export global Activity {
@@ -19,18 +32,13 @@ export global Activity {
     in-out property <bool> typing;
 }
 
-export global SliderEntry {
-    // "" when `text` is a valid value for min..=max, else a short message.
-    pure callback problem(string, int, int, string) -> string;
-    // The parsed value; only meaningful when `problem` returned "".
-    pure callback number(string, int, int, string) -> int;
-}
-
 export struct UiStageDevice {
     index: int,
     name: string,
     meta: string,
     art: int,
+    image: image,
+    has-image: bool,
 }
 
 export struct UiRailDevice {
@@ -52,31 +60,6 @@ export struct UiPanel {
     span: int,
 }
 
-export struct UiBlock {
-    panel: int,
-    // 0 chips, 1 slider, 2 matrix, 3 zones, 4 readout, 5 toggle,
-    // 6 colour, 7 action, 8 text entry (id in opt0, Enter commits `id=text`),
-    // 9 action picker (id in opt0, value is the current action's name),
-    // 10 macro slot (id in opt0, value is a one-line summary)
-    kind: int,
-    label: string,
-    value: string,
-    numeric: int,
-    enabled: bool,
-    min: int,
-    max: int,
-    selected: int,
-    opt0: string,
-    opt1: string,
-    opt2: string,
-    opt3: string,
-    opt4: string,
-    count: int,
-    // Index into the device's setting list, -1 when not editable.
-    setting: int,
-    swatch: color,
-}
-
 export struct UiZone {
     panel: int,
     id: string,
@@ -92,10 +75,44 @@ export struct UiCell {
     row: int,
     col: int,
     on: bool,
+    fill: color,
 }
 
 export struct UiCellRow {
     cells: [UiCell],
+}
+
+export struct UiButton {
+    id: string,
+    label: string,
+    action: string,
+}
+
+export struct UiBlock {
+    panel: int,
+    // 0 chips, 1 slider, 2 matrix, 3 zones, 4 readout, 5 toggle,
+    // 6 colour, 7 action, 8 buttons
+    kind: int,
+    label: string,
+    value: string,
+    numeric: int,
+    enabled: bool,
+    min: int,
+    max: int,
+    step: int,
+    selected: int,
+    options: [string],
+    // Longest option label, so chips can size themselves.
+    longest: int,
+    count: int,
+    // Index into the device's setting list, -1 when not editable.
+    setting: int,
+    swatch: color,
+    rows: [UiCellRow],
+    zones: [UiZone],
+    buttons: [UiButton],
+    // Entry id inside the setting's map (text/pick/macro blocks).
+    key: string,
 }
 
 export struct UiModule {
@@ -113,6 +130,21 @@ export struct UiModule {
 // ---------------------------------------------------------------------------
 // Primitives
 // ---------------------------------------------------------------------------
+
+// Keyboard focus ring for controls that are mouse-driven TouchAreas.
+component KeyFocus inherits FocusScope {
+    callback activated;
+    focus-on-tab-navigation: true;
+    // Mouse clicks stay with the TouchArea underneath; this is only for Tab.
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (event.text == " " || event.text == "\n") {
+            root.activated();
+            return accept;
+        }
+        reject
+    }
+}
 
 component Glyph inherits Rectangle {
     in property <int> kind;
@@ -151,17 +183,6 @@ component Glyph inherits Rectangle {
         border-width: 1.3px; border-color: tint; border-radius: 1px;
     }
     if kind == 4 : Rectangle { x: 4px; y: 6.5px; width: 8px; height: 1.2px; background: tint; }
-    // 5: microphone, a capsule on a yoke and a stand.
-    if kind == 5 : Rectangle {
-        x: 5.5px; y: 1.2px; width: 5px; height: 8px;
-        border-width: 1.3px; border-color: tint; border-radius: 2.5px;
-    }
-    if kind == 5 : Path {
-        width: 16px; height: 16px; stroke: tint; stroke-width: 1.3px; fill: transparent;
-        commands: "M 3 6.5 C 3 10.5 5.5 12 8 12 C 10.5 12 13 10.5 13 6.5";
-    }
-    if kind == 5 : Rectangle { x: 7.3px; y: 12px; width: 1.4px; height: 2.3px; background: tint; }
-    if kind == 5 : Rectangle { x: 5px; y: 14.3px; width: 6px; height: 1.3px; background: tint; }
 }
 
 component NavIcon inherits Rectangle {
@@ -206,6 +227,8 @@ component NavButton inherits Rectangle {
     callback clicked;
     height: 34px;
     border-radius: 6px;
+    border-width: kf.has-focus ? 1px : 0px;
+    border-color: Palette.accent;
     background: selected ? Palette.bg2 : (ta.has-hover ? Palette.bg2 : transparent);
 
     HorizontalLayout {
@@ -240,6 +263,9 @@ component NavButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    kf := KeyFocus {
+        activated => { root.clicked(); }
+    }
 }
 
 component Chip inherits Rectangle {
@@ -250,7 +276,9 @@ component Chip inherits Rectangle {
     border-radius: 6px;
     background: on ? #2A2312 : (ta.has-hover ? Palette.bg3 : transparent);
     border-width: 1px;
-    border-color: on ? Palette.accent : (ta.has-hover ? #46505C : Palette.line2);
+    border-color: kf.has-focus ? Palette.accent-hi
+        : on ? Palette.accent
+        : (ta.has-hover ? #46505C : Palette.line2);
 
     Text {
         text: label;
@@ -263,6 +291,9 @@ component Chip inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    kf := KeyFocus {
+        activated => { root.clicked(); }
     }
 }
 
@@ -298,7 +329,7 @@ component Button inherits Rectangle {
     height: 30px;
     border-radius: 6px;
     border-width: 1px;
-    border-color: primary ? Palette.accent : Palette.line2;
+    border-color: kf.has-focus ? Palette.accent-hi : (primary ? Palette.accent : Palette.line2);
     background: primary ? (ta.has-hover ? Palette.accent-hi : Palette.accent)
         : (ghost ? transparent : (ta.has-hover ? Palette.bg3 : Palette.bg2));
 
@@ -314,6 +345,9 @@ component Button inherits Rectangle {
         }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    kf := KeyFocus {
+        activated => { root.clicked(); }
+    }
 }
 
 component LinkButton inherits Rectangle {
@@ -322,11 +356,14 @@ component LinkButton inherits Rectangle {
     height: 20px;
     Text {
         text: label;
-        color: ta.has-hover ? Palette.text : Palette.muted;
+        color: kf.has-focus ? Palette.accent-hi : (ta.has-hover ? Palette.text : Palette.muted);
         font-size: 12px;
         vertical-alignment: center;
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    kf := KeyFocus {
+        activated => { root.clicked(); }
+    }
 }
 
 // A label/value line. The value keeps its natural width; the label gives way.
@@ -363,6 +400,8 @@ component ToggleRow inherits Rectangle {
     in property <bool> divider: true;
     callback toggled(bool);
     height: 38px;
+    border-radius: 4px;
+    background: kf.has-focus ? Palette.bg2 : transparent;
     if divider : Divider { y: 0; }
     HorizontalLayout {
         spacing: 16px;
@@ -383,6 +422,9 @@ component ToggleRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.toggled(!root.on); }
     }
+    kf := KeyFocus {
+        activated => { root.toggled(!root.on); }
+    }
 }
 
 // Label and value on one line, the track full width underneath.
@@ -391,40 +433,49 @@ component SliderRow inherits Rectangle {
     in property <int> value;
     in property <int> min;
     in property <int> max;
-    // Unit text appended to the live number ("%", " dB", ...). The number is
-    // `shown`, so the label follows the thumb while dragging.
-    in property <string> suffix;
+    in property <int> step: 1;
+    in property <string> display;
     in property <bool> divider: true;
     callback released(int);
     in-out property <int> shown: value;
     in-out property <bool> dragging: false;
-    // Typed entry: `entry-error` replaces the label until the next interaction.
-    in-out property <string> entry-error: "";
-    private property <bool> typed: false;
     height: 52px;
     private property <float> ratio: max > min ? (root.shown - min) / (max - min) : 0.0;
 
+    kf := FocusScope {
+        focus-on-tab-navigation: true;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                root.shown = Math.max(root.min, root.shown - Math.max(1, root.step));
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.shown = Math.min(root.max, root.shown + Math.max(1, root.step));
+                return accept;
+            }
+            if (event.text == " " || event.text == "\n") {
+                root.dragging = false;
+                root.released(root.shown);
+                return accept;
+            }
+            reject
+        }
+    }
+    background: kf.has-focus ? #1F242B : transparent;
+    border-radius: 4px;
+
     changed value => { if (!root.dragging) { root.shown = root.value; } }
-    private property <bool> editing: edit.has-focus;
-    changed editing => { Activity.typing = root.editing; }
-    changed dragging => { Activity.dragging = root.dragging; }
 
     pure function value-at(x: length) -> int {
         if (root.max <= root.min) { return root.min; }
-        return (root.min + (root.max - root.min) * ((x - 7px) / (track.width - 14px)).clamp(0.0, 1.0)).round();
-    }
-
-    // Apply typed text: valid numbers go to the host, anything else shows a
-    // message and snaps back to the current value. Nothing is clamped.
-    function finish-entry(text: string) {
-        root.typed = false;
-        root.entry-error = SliderEntry.problem(text, root.min, root.max, root.suffix);
-        if (root.entry-error == "") {
-            root.shown = SliderEntry.number(text, root.min, root.max, root.suffix);
-            root.released(root.shown);
-        } else {
-            root.shown = root.value;
-        }
+        return Math.min(
+            root.max,
+            Math.max(
+                root.min,
+                root.min + ((root.min + (root.max - root.min) * ((x - 7px) / (track.width - 14px)).clamp(0.0, 1.0) - root.min) / Math.max(1, root.step)).round() * Math.max(1, root.step),
+            ),
+        );
     }
 
     if divider : Divider { y: 0; }
@@ -432,85 +483,23 @@ component SliderRow inherits Rectangle {
         x: 0;
         y: 8px;
         height: 16px;
-        width: parent.width - 108px;
-        text: root.entry-error != "" ? root.entry-error : label;
-        color: root.entry-error != "" ? Palette.danger : Palette.muted;
+        width: parent.width - 100px;
+        text: label;
+        color: Palette.muted;
         font-size: 12px;
         vertical-alignment: center;
         overflow: elide;
     }
-    // The value: a number you can click and type over. The Text shows
-    // `shown` live (also while dragging); the TextInput takes over on focus.
-    FocusScope {
-        x: parent.width - 104px;
-        y: 5px;
-        width: 104px;
-        height: 22px;
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                root.typed = false;
-                root.entry-error = "";
-                root.shown = root.value;
-                edit.clear-focus();
-                return accept;
-            }
-            return reject;
-        }
-        Rectangle {
-            border-radius: 4px;
-            border-width: 1px;
-            border-color: edit.has-focus ? Palette.accent : value-ta.has-hover ? #46505C : transparent;
-            background: edit.has-focus ? Palette.bg : transparent;
-            Text {
-                x: 6px;
-                width: parent.width - 12px;
-                height: parent.height;
-                text: "\{root.shown}\{root.suffix}";
-                color: Palette.text;
-                font-size: 12px;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                visible: !edit.has-focus;
-            }
-            edit := TextInput {
-                x: 6px;
-                width: parent.width - 12px;
-                height: parent.height;
-                color: Palette.text;
-                font-size: 12px;
-                single-line: true;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                visible: self.has-focus;
-                changed has-focus => {
-                    if (self.has-focus) {
-                        root.entry-error = "";
-                        root.typed = false;
-                        self.text = "\{root.shown}";
-                        self.select-all();
-                    } else if (root.typed) {
-                        root.finish-entry(self.text);
-                    }
-                }
-                edited => {
-                    root.typed = true;
-                    root.entry-error = "";
-                    // Typing moves the thumb as soon as the text is a valid value.
-                    if (SliderEntry.problem(self.text, root.min, root.max, root.suffix) == "") {
-                        root.shown = SliderEntry.number(self.text, root.min, root.max, root.suffix);
-                    }
-                }
-                accepted => {
-                    root.finish-entry(self.text);
-                    edit.clear-focus();
-                }
-            }
-            value-ta := TouchArea {
-                visible: !edit.has-focus;
-                mouse-cursor: text;
-                clicked => { edit.focus(); }
-            }
-        }
+    Text {
+        x: parent.width - 96px;
+        y: 8px;
+        height: 16px;
+        width: 96px;
+        text: display;
+        color: Palette.text;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
     }
     track := Rectangle {
         x: 0;
@@ -547,9 +536,6 @@ component SliderRow inherits Rectangle {
             mouse-cursor: pointer;
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down) {
-                    root.typed = false;
-                    root.entry-error = "";
-                    edit.clear-focus();
                     root.dragging = true;
                     root.shown = root.value-at(ta.mouse-x);
                 } else if (ev.kind == PointerEventKind.move) {
@@ -573,9 +559,7 @@ component ChipsRow inherits Rectangle {
     in property <bool> first;
     callback pick(int);
 
-    private property <int> longest: Math.max(
-        Math.max(Math.max(block.opt0.character-count, block.opt1.character-count), Math.max(block.opt2.character-count, block.opt3.character-count)),
-        block.opt4.character-count);
+    private property <int> longest: block.longest;
     private property <length> chip-w: Math.max(66px, longest * 6.6px + 26px);
     private property <int> fit: Math.max(1, Math.floor((root.width + 6px) / (chip-w + 6px)));
     private property <int> rows: Math.max(1, Math.ceil(block.count / fit));
@@ -595,45 +579,33 @@ component ChipsRow inherits Rectangle {
         font-size: 12px;
         vertical-alignment: center;
     }
-    if block.count > 0 : Chip {
-        x: 0; y: root.top + root.label-h; width: root.chip-w;
-        label: block.opt0; on: block.selected == 0; clicked => { root.pick(0); }
-    }
-    if block.count > 1 : Chip {
-        x: Math.mod(1, root.cols) * (root.chip-w + 6px);
-        y: root.top + root.label-h + Math.floor(1 / root.cols) * 32px;
+    for option[i] in block.options : Chip {
+        x: Math.mod(i, root.cols) * (root.chip-w + 6px);
+        y: root.top + root.label-h + Math.floor(i / root.cols) * 32px;
         width: root.chip-w;
-        label: block.opt1; on: block.selected == 1; clicked => { root.pick(1); }
-    }
-    if block.count > 2 : Chip {
-        x: Math.mod(2, root.cols) * (root.chip-w + 6px);
-        y: root.top + root.label-h + Math.floor(2 / root.cols) * 32px;
-        width: root.chip-w;
-        label: block.opt2; on: block.selected == 2; clicked => { root.pick(2); }
-    }
-    if block.count > 3 : Chip {
-        x: Math.mod(3, root.cols) * (root.chip-w + 6px);
-        y: root.top + root.label-h + Math.floor(3 / root.cols) * 32px;
-        width: root.chip-w;
-        label: block.opt3; on: block.selected == 3; clicked => { root.pick(3); }
-    }
-    if block.count > 4 : Chip {
-        x: Math.mod(4, root.cols) * (root.chip-w + 6px);
-        y: root.top + root.label-h + Math.floor(4 / root.cols) * 32px;
-        width: root.chip-w;
-        label: block.opt4; on: block.selected == 4; clicked => { root.pick(4); }
+        label: option;
+        on: block.selected == i;
+        clicked => { root.pick(i); }
     }
 }
 
 component MatrixBlock inherits Rectangle {
     in property <[UiCellRow]> rows;
+    in property <string> label;
     in property <bool> first;
     callback cell(int, int);
-    height: (first ? 0px : 12px) + rows.length * 22px + 2px;
-    VerticalLayout {
+    height: layout.preferred-height;
+    layout := VerticalLayout {
         padding-top: first ? 0px : 12px;
         spacing: 4px;
         alignment: start;
+        if label != "" : Text {
+            height: 16px;
+            text: label;
+            color: Palette.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
         for row in rows : HorizontalLayout {
             spacing: 4px;
             alignment: start;
@@ -643,12 +615,15 @@ component MatrixBlock inherits Rectangle {
                 horizontal-stretch: 1;
                 height: 18px;
                 border-radius: 3px;
-                background: c.on ? #3A2F14 : #242830;
+                background: c.on ? c.fill : #242830;
                 border-width: 1px;
-                border-color: c.on ? #5A4A22 : #2C323A;
+                border-color: kf.has-focus ? Palette.accent-hi : (c.on ? Palette.line2 : #2C323A);
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.cell(c.row, c.col); }
+                }
+                kf := KeyFocus {
+                    activated => { root.cell(c.row, c.col); }
                 }
             }
         }
@@ -664,10 +639,13 @@ component Swatch inherits Rectangle {
     border-radius: 5px;
     background: root.fill;
     border-width: root.on ? 2px : 1px;
-    border-color: root.on ? Palette.text : Palette.line2;
+    border-color: kf.has-focus ? Palette.accent-hi : (root.on ? Palette.text : Palette.line2);
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    kf := KeyFocus {
+        activated => { root.clicked(); }
     }
 }
 
@@ -739,11 +717,11 @@ component ZoneItem inherits Rectangle {
             Swatch { fill: #4C8DFF; on: zone.hex == "#4c8dff"; clicked => { root.pick-color("#4c8dff"); } }
             Swatch { fill: #FFFFFF; on: zone.hex == "#ffffff"; clicked => { root.pick-color("#ffffff"); } }
             Rectangle { horizontal-stretch: 1; }
-            Text {
-                text: "Colour";
-                color: Palette.dim;
-                font-size: 11px;
-                vertical-alignment: center;
+            LineEdit {
+                width: 92px;
+                height: 24px;
+                text: zone.hex;
+                accepted(text) => { root.pick-color(text); }
             }
         }
     }
@@ -751,7 +729,6 @@ component ZoneItem inherits Rectangle {
 
 component ZonesBlock inherits Rectangle {
     in property <[UiZone]> zones;
-    in property <int> panel;
     in property <bool> first;
     callback zone(int, string, int, string);
     VerticalLayout {
@@ -759,13 +736,51 @@ component ZonesBlock inherits Rectangle {
         for z[i] in zones : VerticalLayout {
             ZoneItem {
                 zone: z;
-                shown: z.panel == root.panel;
-                first: root.first && (i == 0 || zones[i - 1].panel != root.panel);
+                shown: true;
+                first: root.first && i == 0;
                 pick-effect(mode) => {
                     root.zone(z.setting, z.id, mode, z.hex);
                 }
                 pick-color(hex) => {
                     root.zone(z.setting, z.id, z.mode == 1 || z.mode == 2 ? z.mode : 1, hex);
+                }
+            }
+        }
+    }
+}
+
+component ButtonsBlock inherits Rectangle {
+    in property <[UiButton]> buttons;
+    in property <bool> first;
+    callback commit(string, string);
+
+    VerticalLayout {
+        spacing: 0;
+        for b[i] in buttons : Rectangle {
+            height: 46px;
+            if !(root.first && i == 0) : Divider { y: 0; }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: b.label;
+                    color: Palette.muted;
+                    font-size: 12px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                input := LineEdit {
+                    width: 150px;
+                    height: 28px;
+                    text: b.action;
+                    accepted(text) => { root.commit(b.id, text); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        label: "Apply";
+                        clicked => { root.commit(b.id, input.text); }
+                    }
                 }
             }
         }
@@ -778,7 +793,7 @@ component ColorRow inherits Rectangle {
     in property <color> swatch;
     in property <bool> divider: true;
     callback pick(string);
-    height: 66px;
+    height: 72px;
     if divider : Divider { y: 0; }
     Text {
         x: 0;
@@ -821,14 +836,21 @@ component ColorRow inherits Rectangle {
     }
     HorizontalLayout {
         y: 32px;
-        height: 22px;
+        height: 26px;
         spacing: 8px;
         alignment: start;
-        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #D9A441; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#D9A441"); } } }
-        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #E5484D; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#E5484D"); } } }
-        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #7FB069; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#7FB069"); } } }
-        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #4C8DFF; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#4C8DFF"); } } }
-        Rectangle { width: 22px; height: 22px; border-radius: 5px; background: #FFFFFF; TouchArea { mouse-cursor: pointer; clicked => { root.pick("#FFFFFF"); } } }
+        Swatch { fill: #D9A441; clicked => { root.pick("#D9A441"); } }
+        Swatch { fill: #E5484D; clicked => { root.pick("#E5484D"); } }
+        Swatch { fill: #7FB069; clicked => { root.pick("#7FB069"); } }
+        Swatch { fill: #4C8DFF; clicked => { root.pick("#4C8DFF"); } }
+        Swatch { fill: #FFFFFF; clicked => { root.pick("#FFFFFF"); } }
+        Rectangle { horizontal-stretch: 1; }
+        LineEdit {
+            width: 92px;
+            height: 24px;
+            text: root.value;
+            accepted(text) => { root.pick(text); }
+        }
     }
 }
 
@@ -1003,13 +1025,13 @@ component MacroRow inherits Rectangle {
     }
 }
 
+
 component BlockView inherits Rectangle {
     in property <UiBlock> block;
     in property <bool> first;
-    in property <[UiZone]> zones;
-    in property <[UiCellRow]> cell-rows;
     callback commit(int, string);
     callback zone(int, string, int, string);
+    callback button(int, string, string);
     height: inner.preferred-height;
     inner := VerticalLayout {
         spacing: 0;
@@ -1024,17 +1046,18 @@ component BlockView inherits Rectangle {
             value: block.numeric;
             min: block.min;
             max: block.max;
-            suffix: block.opt0;
+            step: block.step;
+            display: block.value;
             released(v) => { root.commit(block.setting, "\{v}"); }
         }
         if block.kind == 2 : MatrixBlock {
             first: root.first;
-            rows: cell-rows;
+            label: block.label;
+            rows: block.rows;
             cell(row, col) => { root.commit(block.setting, "\{row},\{col}"); }
         }
         if block.kind == 3 : ZonesBlock {
-            zones: zones;
-            panel: block.panel;
+            zones: block.zones;
             first: root.first;
             zone(setting, id, mode, hex) => { root.zone(setting, id, mode, hex); }
         }
@@ -1052,28 +1075,33 @@ component BlockView inherits Rectangle {
             swatch: block.swatch;
             pick(hex) => { root.commit(block.setting, hex); }
         }
-        if block.kind == 8 : TextEntryRow {
-            divider: !root.first;
-            label: block.label;
-            value: block.value;
-            submitted(text) => { root.commit(block.setting, block.opt0 + "=" + text); }
-        }
         if block.kind == 7 : ActionRow {
             divider: !root.first;
             label: block.label;
             clicked => { root.commit(block.setting, "run"); }
         }
-        if block.kind == 9 : PickerRow {
-            divider: !root.first;
-            label: block.label;
-            value: block.value;
-            clicked => { Editors.open(block.setting, block.opt0); }
+        if block.kind == 8 : ButtonsBlock {
+            buttons: block.buttons;
+            first: root.first;
+            commit(id, action) => { root.button(block.setting, id, action); }
         }
-        if block.kind == 10 : MacroRow {
+        if block.kind == 9 : TextEntryRow {
             divider: !root.first;
             label: block.label;
             value: block.value;
-            clicked => { Editors.open(block.setting, block.opt0); }
+            submitted(text) => { root.commit(block.setting, block.key + "=" + text); }
+        }
+        if block.kind == 10 : PickerRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            clicked => { Editors.open(block.setting, block.key); }
+        }
+        if block.kind == 11 : MacroRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            clicked => { Editors.open(block.setting, block.key); }
         }
     }
 }
@@ -1081,10 +1109,9 @@ component BlockView inherits Rectangle {
 component PanelCard inherits Rectangle {
     in property <UiPanel> panel;
     in property <[UiBlock]> blocks;
-    in property <[UiZone]> zones;
-    in property <[UiCellRow]> cell-rows;
     callback commit(int, string);
     callback zone(int, string, int, string);
+    callback button(int, string, string);
     background: Palette.panel;
     border-width: 1px;
     border-color: Palette.line;
@@ -1103,14 +1130,16 @@ component PanelCard inherits Rectangle {
                 font-size: 12px;
                 font-weight: 600;
                 vertical-alignment: center;
+                horizontal-stretch: 1;
                 overflow: elide;
             }
-            Rectangle { horizontal-stretch: 1; }
             if panel.note != "" : Text {
                 text: panel.note;
                 color: Palette.dim;
                 font-size: 11px;
                 vertical-alignment: center;
+                max-width: 140px;
+                overflow: elide;
             }
         }
         Rectangle { height: 6px; }
@@ -1118,10 +1147,9 @@ component PanelCard inherits Rectangle {
             if b.panel == panel.index : BlockView {
                 block: b;
                 first: i == 0 || blocks[i - 1].panel != panel.index;
-                zones: zones;
-                cell-rows: cell-rows;
                 commit(setting, value) => { root.commit(setting, value); }
                 zone(setting, id, mode, hex) => { root.zone(setting, id, mode, hex); }
+                button(setting, id, action) => { root.button(setting, id, action); }
             }
         }
         Rectangle { vertical-stretch: 1; }
@@ -1170,20 +1198,24 @@ component StageDevice inherits Rectangle {
     in property <string> label;
     in property <string> meta;
     in property <int> art;
+    in property <image> image;
+    in property <bool> has-image;
     in property <bool> selected;
     callback clicked;
 
     // Largest art width and height/width of each wireframe's viewBox.
     private property <length> art-w: art == 0 ? 300px : art == 1 ? 300px : art == 2 ? 110px : art == 3 ? 150px
-        : art == 4 ? 260px : art == 5 ? 280px : art == 6 ? 100px : art == 7 ? 130px : 100px;
+        : art == 4 ? 260px : art == 5 ? 280px : art == 6 ? 100px : 130px;
     private property <float> aspect: art == 0 ? 0.5875 : art == 1 ? 0.375 : art == 2 ? 1.4857 : art == 3 ? 0.9286
-        : art == 4 ? 0.6546 : art == 5 ? 0.5467 : art == 6 ? 1.4033 : art == 7 ? 1.1805 : 1.6667;
+        : art == 4 ? 0.6546 : art == 5 ? 0.5467 : art == 6 ? 1.4033 : 1.1805;
 
     min-width: 124px;
     preferred-width: Math.max(art-w, 134px) + 16px;
     max-width: Math.max(art-w, 134px) + 16px;
     horizontal-stretch: 1;
     border-radius: 8px;
+    border-width: kf.has-focus ? 1px : 0px;
+    border-color: Palette.accent;
     background: ta.has-hover ? #1C1F24 : transparent;
 
     VerticalLayout {
@@ -1192,8 +1224,15 @@ component StageDevice inherits Rectangle {
         alignment: end;
         spacing: 4px;
         Rectangle {
-            height: root.aspect * Math.min(root.width - 16px, root.art-w);
-            Image {
+            height: root.has-image ? 140px : root.aspect * Math.min(root.width - 16px, root.art-w);
+            if root.has-image : Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.image;
+                image-fit: contain;
+                image-rendering: smooth;
+            }
+            if !root.has-image : Image {
                 width: parent.width;
                 height: parent.height;
                 source: art == 0 ? @image-url("wireframes/blade-muted.svg")
@@ -1203,12 +1242,11 @@ component StageDevice inherits Rectangle {
                     : art == 4 ? @image-url("wireframes/generic-laptop-muted.svg")
                     : art == 5 ? @image-url("wireframes/generic-keyboard-muted.svg")
                     : art == 6 ? @image-url("wireframes/generic-mouse-muted.svg")
-                    : art == 7 ? @image-url("wireframes/generic-headset-muted.svg")
-                    : @image-url("wireframes/generic-microphone-muted.svg");
+                    : @image-url("wireframes/generic-headset-muted.svg");
                 image-fit: contain;
                 image-rendering: smooth;
             }
-            Image {
+            if !root.has-image : Image {
                 width: parent.width;
                 height: parent.height;
                 source: art == 0 ? @image-url("wireframes/blade-accent.svg")
@@ -1218,8 +1256,7 @@ component StageDevice inherits Rectangle {
                     : art == 4 ? @image-url("wireframes/generic-laptop-accent.svg")
                     : art == 5 ? @image-url("wireframes/generic-keyboard-accent.svg")
                     : art == 6 ? @image-url("wireframes/generic-mouse-accent.svg")
-                    : art == 7 ? @image-url("wireframes/generic-headset-accent.svg")
-                    : @image-url("wireframes/generic-microphone-accent.svg");
+                    : @image-url("wireframes/generic-headset-accent.svg");
                 image-fit: contain;
                 opacity: selected || ta.has-hover ? 1.0 : 0.0;
             }
@@ -1245,10 +1282,14 @@ component StageDevice inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    kf := KeyFocus {
+        activated => { root.clicked(); }
+    }
 }
 
 component EmptyState inherits Rectangle {
     in property <string> hint;
+    in property <string> heading: "No supported devices connected";
     callback refresh;
     callback grant-access;
     VerticalLayout {
@@ -1269,7 +1310,7 @@ component EmptyState inherits Rectangle {
         }
         Rectangle { height: 4px; }
         Text {
-            text: "No supported devices connected";
+            text: root.heading;
             color: Palette.text;
             font-size: 15px;
             font-weight: 500;
@@ -1303,6 +1344,8 @@ component RailItem inherits Rectangle {
     callback clicked;
     height: 46px;
     border-radius: 6px;
+    border-width: kf.has-focus ? 1px : 0px;
+    border-color: Palette.accent;
     background: selected || ta.has-hover ? Palette.bg2 : transparent;
 
     HorizontalLayout {
@@ -1346,6 +1389,9 @@ component RailItem inherits Rectangle {
         border-radius: 1px;
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    kf := KeyFocus {
+        activated => { root.clicked(); }
+    }
 }
 
 component Card inherits Rectangle {
@@ -1401,6 +1447,10 @@ component HomeView inherits Rectangle {
     in property <[UiStageDevice]> devices;
     in property <bool> empty;
     in property <string> hint;
+    in property <string> empty-title;
+    in property <string> access-warning;
+    in property <bool> has-access-warning;
+    in property <bool> loading;
     in property <int> selected-device: -1;
     callback refresh;
     callback grant-access;
@@ -1429,17 +1479,36 @@ component HomeView inherits Rectangle {
                 }
             }
 
-            if !empty : HorizontalLayout {
+            if !empty && root.has-access-warning : Banner {
+                mark: "!";
+                message: root.access-warning;
+                tone: #E7D7AE;
+                fill: #241F12;
+                edge: #5A4A22;
+                action: "Grant access";
+                activated => { root.grant-access(); }
+            }
+
+            if !empty : Flickable {
                 height: 300px;
-                alignment: center;
-                spacing: 14px;
-                for stage in devices : StageDevice {
-                    index: stage.index;
-                    label: stage.name;
-                    meta: stage.meta;
-                    art: stage.art;
-                    selected: root.selected-device == stage.index;
-                    clicked => { root.open-device(stage.index); }
+                content-width: stage-row.preferred-width;
+                content-height: 300px;
+                interactive: stage-row.preferred-width > self.width;
+                stage-row := HorizontalLayout {
+                    width: Math.max(parent.width, stage-row.preferred-width);
+                    height: 300px;
+                    alignment: center;
+                    spacing: 14px;
+                    for stage in devices : StageDevice {
+                        index: stage.index;
+                        label: stage.name;
+                        meta: stage.meta;
+                        art: stage.art;
+                        image: stage.image;
+                        has-image: stage.has-image;
+                        selected: root.selected-device == stage.index;
+                        clicked => { root.open-device(stage.index); }
+                    }
                 }
             }
             if !empty : Rectangle { height: 1px; background: Palette.line; }
@@ -1448,9 +1517,30 @@ component HomeView inherits Rectangle {
                 color: Palette.dim;
                 font-size: 11.5px;
             }
-            if empty : EmptyState {
+            if root.loading : Rectangle {
+                height: 340px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Text {
+                        text: "Loading devices…";
+                        color: Palette.text;
+                        font-size: 15px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Starting modules and reading device state.";
+                        color: Palette.dim;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+            if empty && !root.loading : EmptyState {
                 height: 340px;
                 hint: root.hint;
+                heading: root.empty-title;
                 refresh => { root.refresh(); }
                 grant-access => { root.grant-access(); }
             }
@@ -1462,36 +1552,27 @@ component DeviceView inherits Rectangle {
     in property <string> device-name;
     in property <string> device-meta;
     in property <string> device-pill;
+    in property <bool> device-pill-ok: true;
     in property <string> device-conflict;
     in property <string> device-note;
     in property <string> device-error;
     in property <int> device-glyph;
     in property <[UiPanel]> panels;
     in property <[UiBlock]> blocks;
-    in property <[UiZone]> zones;
-    in property <[UiCellRow]> cell-rows;
     callback back;
     callback refresh;
     callback apply(int, string);
     callback zone(int, string, int, string);
+    callback button(int, string, string);
 
     private property <bool> single: root.width < 640px;
 
     ScrollView {
-        // Slint keeps keyboard focus when you click empty space, so a typed
-        // slider value would stay open. A click on any part of the page that has
-        // no control of its own moves focus here, which ends (and applies) the edit.
-        page-sink := FocusScope { width: 0px; height: 0px; }
-        TouchArea {
-            width: parent.width;
-            height: parent.height;
-            clicked => { page-sink.focus(); }
-        }
         VerticalLayout {
             padding-left: 24px;
             padding-right: 24px;
             padding-top: 18px;
-            padding-bottom: 24px;
+            padding-bottom: 64px;
             spacing: 14px;
             alignment: start;
 
@@ -1541,7 +1622,7 @@ component DeviceView inherits Rectangle {
                             spacing: 6px;
                             VerticalLayout {
                                 alignment: center;
-                                Rectangle { width: 5px; height: 5px; border-radius: 3px; background: Palette.ok; }
+                                Rectangle { width: 5px; height: 5px; border-radius: 3px; background: root.device-pill-ok ? Palette.ok : Palette.danger; }
                             }
                             Text { text: device-pill; color: Palette.muted; font-size: 10.5px; vertical-alignment: center; }
                         }
@@ -1553,13 +1634,6 @@ component DeviceView inherits Rectangle {
                 }
             }
 
-            if device-error != "" : Banner {
-                message: device-error;
-                tone: Palette.danger;
-                fill: #241214;
-                edge: #5A2226;
-            }
-            if device-note != "" : Banner { message: device-note; }
             if device-conflict != "" : Banner {
                 mark: "!";
                 message: "\{device-conflict} is running. It can overwrite these settings. Quit it, then rescan.";
@@ -1578,27 +1652,47 @@ component DeviceView inherits Rectangle {
                     colspan: root.single ? 1 : p.span;
                     panel: p;
                     blocks: blocks;
-                    zones: zones;
-                    cell-rows: cell-rows;
                     commit(setting, value) => { root.apply(setting, value); }
                     zone(setting, id, mode, hex) => { root.zone(setting, id, mode, hex); }
+                    button(setting, id, action) => { root.button(setting, id, action); }
                 }
+            }
+        }
+    }
+
+    // Last apply/read result stays visible at the bottom of the page, no
+    // matter how far the panel grid is scrolled.
+    if device-error != "" || device-note != "" : Rectangle {
+        y: parent.height - self.height;
+        height: 40px;
+        background: device-error != "" ? #241214 : Palette.bg2;
+        border-width: 1px;
+        border-color: device-error != "" ? #5A2226 : Palette.line2;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            Text {
+                text: device-error != "" ? device-error : device-note;
+                color: device-error != "" ? Palette.danger : Palette.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
             }
         }
     }
 }
 
 component SettingsView inherits Rectangle {
-    in property <bool> start-minimized;
-    in property <bool> close-to-tray;
-    in property <bool> check-updates;
-    in property <bool> auto-update;
     in property <string> status;
     in property <bool> status-error;
     in property <string> config-path;
-    callback set-app-toggle(string, bool);
+    in property <string> access-warning;
+    in property <bool> has-access-warning;
     callback export-settings;
     callback reset-settings;
+    callback grant-access;
+    private property <bool> reset-armed: false;
 
     ScrollView {
         VerticalLayout {
@@ -1617,27 +1711,30 @@ component SettingsView inherits Rectangle {
                 max-width: 820px;
                 spacing: 12px;
                 Card {
-                    title: "Application";
-                    ToggleRow {
+                    title: "Device access";
+                    ReadoutRow {
                         divider: false;
-                        label: "Start minimized";
-                        on: root.start-minimized;
-                        toggled(value) => { root.set-app-toggle("start_minimized", value); }
+                        label: "HID permissions";
+                        value: root.has-access-warning ? "Action needed" : "All supported devices readable";
                     }
-                    ToggleRow {
-                        label: "Close button hides the window";
-                        on: root.close-to-tray;
-                        toggled(value) => { root.set-app-toggle("close_to_tray", value); }
-                    }
-                    ToggleRow {
-                        label: "Check the module repository for updates";
-                        on: root.check-updates;
-                        toggled(value) => { root.set-app-toggle("check_module_updates", value); }
-                    }
-                    ToggleRow {
-                        label: "Install module updates automatically";
-                        on: root.auto-update;
-                        toggled(value) => { root.set-app-toggle("module_auto_update", value); }
+                    if root.has-access-warning : Rectangle {
+                        height: 46px;
+                        Divider { y: 0; }
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Text {
+                                text: root.access-warning;
+                                color: Palette.muted;
+                                font-size: 12px;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button { label: "Grant HID access"; primary: true; clicked => { root.grant-access(); } }
+                            }
+                        }
                     }
                 }
 
@@ -1658,8 +1755,23 @@ component SettingsView inherits Rectangle {
                         Divider { y: 0; }
                         HorizontalLayout {
                             spacing: 16px;
-                            Text { text: "Reset every setting in config.toml to its default"; color: Palette.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                            VerticalLayout { alignment: center; Button { label: "Reset to defaults"; ghost: true; clicked => { root.reset-settings(); } } }
+                            Text { text: root.reset-armed ? "Click again to erase config.toml and restore every default" : "Reset every setting in config.toml to its default"; color: root.reset-armed ? Palette.danger : Palette.muted; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    label: root.reset-armed ? "Confirm reset" : "Reset to defaults";
+                                    primary: root.reset-armed;
+                                    ghost: !root.reset-armed;
+                                    clicked => {
+                                        if (root.reset-armed) {
+                                            root.reset-armed = false;
+                                            root.reset-settings();
+                                        } else {
+                                            root.reset-armed = true;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     if root.status != "" : Rectangle {
@@ -1819,6 +1931,19 @@ component AboutView inherits Rectangle {
             }
         }
     }
+    if MacroEd.open : MacroEditor {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+    if PickerState.open : ActionPicker {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -1836,20 +1961,22 @@ export component AppWindow inherits Window {
 
     in-out property <int> view: 0;
     in-out property <int> device-index: -1;
+    in-out property <bool> busy: false;
+    in-out property <bool> loading: true;
     in-out property <bool> empty-state: false;
     in-out property <string> empty-hint: "";
+    in-out property <string> empty-title: "";
+    in-out property <string> access-warning: "";
+    in-out property <bool> has-access-warning: false;
     in-out property <string> device-name: "";
     in-out property <string> device-meta: "";
     in-out property <string> device-pill: "Connected";
+    in-out property <bool> device-pill-ok: true;
     in-out property <string> device-conflict: "";
     in-out property <string> device-note: "";
     in-out property <string> device-error: "";
     in-out property <int> device-glyph: 0;
 
-    in-out property <bool> start-minimized: true;
-    in-out property <bool> close-to-tray: true;
-    in-out property <bool> check-module-updates: true;
-    in-out property <bool> module-auto-update: false;
     in-out property <string> settings-status: "";
     in-out property <bool> settings-status-error: false;
     in-out property <string> settings-config-path: "";
@@ -1863,8 +1990,6 @@ export component AppWindow inherits Window {
     in-out property <[UiRailDevice]> rail-devices;
     in-out property <[UiPanel]> panels;
     in-out property <[UiBlock]> blocks;
-    in-out property <[UiZone]> zones;
-    in-out property <[UiCellRow]> cell-rows;
     in-out property <[UiModule]> modules;
     in-out property <string> module-status: "";
 
@@ -1875,12 +2000,35 @@ export component AppWindow inherits Window {
     callback grant-access();
     callback apply-setting(int, int, string);
     callback apply-zone(int, int, string, int, string);
+    callback apply-button(int, int, string, string);
     callback export-settings();
-    callback set-app-toggle(string, bool);
     callback reset-settings();
 
     // Below this width the nav shrinks to icons and the rail narrows.
     private property <bool> compact: root.width < 1180px;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.view == 4) {
+                    root.back();
+                    return accept;
+                }
+                if (root.view != 0) {
+                    root.nav(0);
+                    return accept;
+                }
+            }
+            if (event.modifiers.control) {
+                if (event.text == "1") { root.nav(0); return accept; }
+                if (event.text == "2") { root.nav(1); return accept; }
+                if (event.text == "3") { root.nav(2); return accept; }
+                if (event.text == "4") { root.nav(3); return accept; }
+                if (event.text == "r" || event.text == "R") { root.refresh(); return accept; }
+            }
+            reject
+        }
 
     VerticalLayout {
         x: 0;
@@ -1903,9 +2051,15 @@ export component AppWindow inherits Window {
                 Text { text: "Charlotte"; color: Palette.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                 Text { text: root.about-version; color: Palette.dim; font-size: 11px; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
+                if root.busy : Text {
+                    text: "Working…";
+                    color: Palette.accent;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
                 VerticalLayout {
                     alignment: center;
-                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Palette.ok; }
+                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: rail-devices.length > 0 ? Palette.ok : Palette.dim; }
                 }
                 Text {
                     text: rail-devices.length == 1 ? "1 device" : "\{rail-devices.length} devices";
@@ -1953,22 +2107,24 @@ export component AppWindow inherits Window {
                     devices: stage-devices;
                     empty: empty-state;
                     hint: empty-hint;
+                    empty-title: empty-title;
+                    access-warning: access-warning;
+                    has-access-warning: has-access-warning;
+                    loading: loading;
                     selected-device: device-index;
                     refresh => { root.refresh(); }
                     grant-access => { root.grant-access(); }
                     open-device(index) => { root.open-device(index); }
                 }
                 if view == 1 : SettingsView {
-                    start-minimized: root.start-minimized;
-                    close-to-tray: root.close-to-tray;
-                    check-updates: root.check-module-updates;
-                    auto-update: root.module-auto-update;
                     status: root.settings-status;
                     status-error: root.settings-status-error;
                     config-path: root.settings-config-path;
-                    set-app-toggle(name, value) => { root.set-app-toggle(name, value); }
+                    access-warning: root.access-warning;
+                    has-access-warning: root.has-access-warning;
                     export-settings => { root.export-settings(); }
                     reset-settings => { root.reset-settings(); }
+                    grant-access => { root.grant-access(); }
                 }
                 if view == 2 : ModulesView {
                     modules: modules;
@@ -1985,18 +2141,18 @@ export component AppWindow inherits Window {
                     device-name: device-name;
                     device-meta: device-meta;
                     device-pill: device-pill;
+                    device-pill-ok: device-pill-ok;
                     device-conflict: device-conflict;
                     device-note: device-note;
                     device-error: device-error;
                     device-glyph: device-glyph;
                     panels: panels;
                     blocks: blocks;
-                    zones: zones;
-                    cell-rows: cell-rows;
                     back => { root.back(); }
                     refresh => { root.refresh(); }
                     apply(setting, value) => { root.apply-setting(root.device-index, setting, value); }
                     zone(setting, id, mode, hex) => { root.apply-zone(root.device-index, setting, id, mode, hex); }
+                    button(setting, id, action) => { root.apply-button(root.device-index, setting, id, action); }
                 }
             }
 
@@ -2055,16 +2211,5 @@ export component AppWindow inherits Window {
         }
     }
 
-    if MacroEd.open : MacroEditor {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-    if PickerState.open : ActionPicker {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
     }
 }

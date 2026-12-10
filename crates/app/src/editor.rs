@@ -10,11 +10,13 @@ use std::time::Instant;
 use serde_json::json;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
+use crate::Bridge;
 use crate::macros::{
     ComboCapture, MOUSE_PREFIX, MacroDraft, MacroSpec, Recorder, Step, key_name, parse_number,
 };
 use crate::model::{BlockVm, ChoiceVm};
-use crate::state::State;
+use crate::state::View;
+use crate::worker;
 use crate::{AppWindow, Editors, MacroEd, PickerState, UiChoice, UiStep, ui};
 
 /// A recording in progress.
@@ -209,25 +211,27 @@ fn show_recording(session: &mut MacroSession) {
 // Applying
 // ---------------------------------------------------------------------------
 
-/// Apply one value and refresh the device page. The error is returned for the
-/// editor to show, and the page is left alone.
+/// Queue one value on the worker thread. The module validates and reads it
+/// back there; the outcome arrives as a worker update on the main window, so
+/// the only error this can report synchronously is a stale device/setting.
 fn apply(
     ui: &AppWindow,
-    state: &Rc<RefCell<State>>,
+    bridge: &Rc<Bridge>,
     device: usize,
     setting: usize,
     value: &str,
 ) -> Result<(), String> {
-    let mut state = state.borrow_mut();
-    let note = state.apply(device, setting, value)?;
-    let shown = state.bundle.device(device).cloned();
-    let read_error = state.record_error(device);
-    ui::apply_bundle(ui, &state);
-    ui::apply_device(
+    let (module, device_id, setting_key) = bridge
+        .identity(device as i32, setting as i32)
+        .ok_or_else(|| "device or setting is gone".to_owned())?;
+    bridge.send(
         ui,
-        shown.as_ref(),
-        read_error.as_deref(),
-        Some(note.as_str()),
+        worker::Command::Apply {
+            module,
+            device_id,
+            setting_key,
+            raw: value.to_owned(),
+        },
     );
     Ok(())
 }
@@ -252,8 +256,8 @@ enum Target {
     },
 }
 
-fn find_target(state: &State, device: usize, setting: usize, key: &str) -> Option<Target> {
-    let device = state.bundle.device(device)?;
+fn find_target(view: &View, device: usize, setting: usize, key: &str) -> Option<Target> {
+    let device = view.bundle.device(device)?;
     for panel in &device.panels {
         for block in &panel.blocks {
             match block {
@@ -311,18 +315,18 @@ fn push_picker_choices(ui: &AppWindow, choices: &[ChoiceVm], current: &str) {
 }
 
 /// Register every callback of both editors on the window.
-pub fn install(app: &AppWindow, state: &Rc<RefCell<State>>) {
+pub fn install(app: &AppWindow, bridge: &Rc<Bridge>) {
     let sessions = Rc::new(RefCell::new(Sessions::default()));
-    install_open(app, state, &sessions);
-    install_picker(app, state, &sessions);
+    install_open(app, bridge, &sessions);
+    install_picker(app, bridge, &sessions);
     install_macro_fields(app, &sessions);
     install_macro_steps(app, &sessions);
-    install_macro_actions(app, state, &sessions);
+    install_macro_actions(app, bridge, &sessions);
 }
 
-fn install_open(app: &AppWindow, state: &Rc<RefCell<State>>, sessions: &Rc<RefCell<Sessions>>) {
+fn install_open(app: &AppWindow, bridge: &Rc<Bridge>, sessions: &Rc<RefCell<Sessions>>) {
     let weak = app.as_weak();
-    let state = Rc::clone(state);
+    let bridge = Rc::clone(bridge);
     let sessions = Rc::clone(sessions);
     app.global::<Editors>().on_open(move |setting, key| {
         let Some(ui) = weak.upgrade() else {
@@ -333,7 +337,7 @@ fn install_open(app: &AppWindow, state: &Rc<RefCell<State>>, sessions: &Rc<RefCe
             return;
         }
         let (device, setting) = (device as usize, setting as usize);
-        let target = find_target(&state.borrow(), device, setting, key.as_str());
+        let target = find_target(&bridge.view.borrow(), device, setting, key.as_str());
         match target {
             Some(Target::Macro { label, spec, draft }) => {
                 let session = MacroSession {
@@ -389,14 +393,14 @@ fn install_open(app: &AppWindow, state: &Rc<RefCell<State>>, sessions: &Rc<RefCe
 // Picker callbacks
 // ---------------------------------------------------------------------------
 
-fn install_picker(app: &AppWindow, state: &Rc<RefCell<State>>, sessions: &Rc<RefCell<Sessions>>) {
+fn install_picker(app: &AppWindow, bridge: &Rc<Bridge>, sessions: &Rc<RefCell<Sessions>>) {
     let picker = app.global::<PickerState>();
 
     // Shared by the three ways to choose: a listed action, typed text, or a
     // captured shortcut.
     let submit = {
         let weak = app.as_weak();
-        let state = Rc::clone(state);
+        let bridge = Rc::clone(bridge);
         let sessions = Rc::clone(sessions);
         Rc::new(move |value: String| {
             let Some(ui) = weak.upgrade() else {
@@ -412,7 +416,7 @@ fn install_picker(app: &AppWindow, state: &Rc<RefCell<State>>, sessions: &Rc<Ref
             };
             let payload = json!({ key: value }).to_string();
             let picker = ui.global::<PickerState>();
-            match apply(&ui, &state, device, setting, &payload) {
+            match apply(&ui, &bridge, device, setting, &payload) {
                 Ok(()) => {
                     sessions.borrow_mut().picker = None;
                     picker.set_capturing(false);
@@ -744,11 +748,7 @@ fn install_macro_steps(app: &AppWindow, sessions: &Rc<RefCell<Sessions>>) {
     }
 }
 
-fn install_macro_actions(
-    app: &AppWindow,
-    state: &Rc<RefCell<State>>,
-    sessions: &Rc<RefCell<Sessions>>,
-) {
+fn install_macro_actions(app: &AppWindow, bridge: &Rc<Bridge>, sessions: &Rc<RefCell<Sessions>>) {
     let editor = app.global::<MacroEd>();
 
     {
@@ -821,7 +821,7 @@ fn install_macro_actions(
     // Saving: either the structured macro or the script text.
     let save = {
         let weak = app.as_weak();
-        let state = Rc::clone(state);
+        let bridge = Rc::clone(bridge);
         let sessions = Rc::clone(sessions);
         Rc::new(move |script: Option<String>| {
             let Some(ui) = weak.upgrade() else {
@@ -844,7 +844,7 @@ fn install_macro_actions(
             };
             let editor = ui.global::<MacroEd>();
             editor.set_busy(true);
-            let result = apply(&ui, &state, target.0, target.1, &target.2);
+            let result = apply(&ui, &bridge, target.0, target.1, &target.2);
             editor.set_busy(false);
             match result {
                 Ok(()) => {

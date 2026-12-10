@@ -6,7 +6,7 @@
 //! dependency so the model can be unit-tested headlessly.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use charlotte_device_core::{
@@ -114,10 +114,6 @@ pub struct SettingVm {
     pub panel: usize,
     /// Human label used in inline messages.
     pub label: String,
-    /// Index into the host-side record list of the device unit that owns this
-    /// setting. Differs between settings once cards from several modules are
-    /// merged.
-    pub record: usize,
 }
 
 /// Fixed widget vocabulary from PLAN 3.4. Every interactive block carries the
@@ -135,6 +131,7 @@ pub enum BlockVm {
         value: i32,
         min: i32,
         max: i32,
+        step: i32,
         display: String,
         setting: usize,
     },
@@ -146,7 +143,8 @@ pub enum BlockVm {
     Matrix {
         rows: u16,
         cols: u16,
-        lit: Vec<bool>,
+        /// One entry per cell in row-major order: the cell's colour when lit.
+        colors: Vec<Option<String>>,
         setting: usize,
     },
     Zones {
@@ -160,6 +158,10 @@ pub enum BlockVm {
     },
     Action {
         label: String,
+        setting: usize,
+    },
+    Buttons {
+        buttons: Vec<ButtonVm>,
         setting: usize,
     },
     Readout {
@@ -208,6 +210,14 @@ pub struct ChoiceVm {
     pub label: String,
 }
 
+/// One remappable button and the action the device currently reports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ButtonVm {
+    pub id: String,
+    pub label: String,
+    pub action: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZoneVm {
     /// Stable module id used when writing an effect back.
@@ -234,13 +244,8 @@ pub struct PanelVm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceVm {
-    /// Index into the host-side record list of the primary unit. Not shown in
-    /// the UI.
+    /// Index into the host-side record list. Not shown in the UI.
     pub record: usize,
-    /// Every record merged into this card, primary first.
-    pub records: Vec<usize>,
-    /// Every module contributing to this card, primary first.
-    pub modules: Vec<String>,
     pub index: usize,
     pub module: String,
     pub id: String,
@@ -253,6 +258,8 @@ pub struct DeviceVm {
     pub battery: Option<u8>,
     pub class: DeviceClass,
     pub wireframe: Wireframe,
+    /// Module-shipped SVG for this device, when it resolved to a real file.
+    pub wireframe_image: Option<PathBuf>,
     /// Short capability summary under the wireframe on the stage.
     pub summary: String,
     /// Running vendor app that can overwrite this device's settings.
@@ -283,6 +290,8 @@ pub struct DeviceInput {
     pub info: DeviceInfo,
     pub snapshot: Snapshot,
     pub conflict: Option<String>,
+    /// Resolved path to the wireframe the module ships for this device.
+    pub wireframe: Option<PathBuf>,
 }
 
 /// Everything the shell renders in one snapshot.
@@ -299,7 +308,6 @@ impl Bundle {
     /// honest empty state and produces an empty device list.
     pub fn build(modules: Vec<ModuleVm>, devices: Vec<DeviceInput>) -> Self {
         let mut vms: Vec<DeviceVm> = devices.iter().map(device_vm).collect();
-        vms = merge_across_modules(vms);
         vms.sort_by(|a, b| {
             a.class
                 .rank()
@@ -373,18 +381,6 @@ pub fn module_status(modules: &[ModuleVm], devices: usize) -> String {
 // Live conversion
 // ---------------------------------------------------------------------------
 
-/// Class a module declared through `DeviceInfo.class`; unknown strings are ignored.
-pub fn declared_class(class: Option<&str>) -> Option<DeviceClass> {
-    match class?.to_ascii_lowercase().as_str() {
-        "laptop" => Some(DeviceClass::Laptop),
-        "keyboard" => Some(DeviceClass::Keyboard),
-        "mouse" => Some(DeviceClass::Mouse),
-        "headset" => Some(DeviceClass::Headset),
-        "microphone" => Some(DeviceClass::Microphone),
-        _ => None,
-    }
-}
-
 /// Best-effort device class. Known PIDs win; otherwise the model string, then a
 /// keyboard fallback so unknown devices still get a sensible glyph.
 pub fn class_for(pid: u16, model: &str) -> DeviceClass {
@@ -404,8 +400,6 @@ pub fn class_for(pid: u16, model: &str) -> DeviceClass {
         DeviceClass::Mouse
     } else if name.contains("headset") || name.contains("headphone") {
         DeviceClass::Headset
-    } else if name.contains("microphone") {
-        DeviceClass::Microphone
     } else {
         DeviceClass::Keyboard
     }
@@ -464,8 +458,7 @@ pub fn module_vm(
 fn device_vm(input: &DeviceInput) -> DeviceVm {
     let info = &input.info;
     let snapshot = &input.snapshot;
-    let class =
-        declared_class(info.class.as_deref()).unwrap_or_else(|| class_for(info.pid, &info.model));
+    let class = class_for(info.pid, &info.model);
 
     let panels_in_order = ordered_panels(&info.panels);
     let mut settings: Vec<SettingVm> = Vec::new();
@@ -482,7 +475,6 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
                 key: key.clone(),
                 panel: panel_pos,
                 label: label_for(info.settings.get(key), key),
-                record: input.record,
             });
         }
         panels.push(panel_vm(panel, &info.settings, snapshot, &setting_index));
@@ -506,7 +498,6 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
                 key: key.clone(),
                 panel: panel_pos,
                 label: label_for(info.settings.get(key), key),
-                record: input.record,
             });
             let caps = info.settings.get(key).expect("key came from settings");
             blocks.extend(block_vms(
@@ -537,12 +528,14 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
 
     DeviceVm {
         record: input.record,
-        records: vec![input.record],
-        modules: vec![input.module_id.clone()],
         index: 0,
         module: input.module_id.clone(),
         id: info.id.clone(),
-        name: display_name(&info.vendor, &info.model, &info.id),
+        name: if info.model.is_empty() {
+            info.id.clone()
+        } else {
+            info.model.clone()
+        },
         vendor: info.vendor.clone(),
         pid: info.pid,
         firmware: firmware(info, snapshot),
@@ -553,146 +546,12 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
         battery: battery(snapshot),
         class,
         wireframe: wireframe_for(info.pid, class),
+        wireframe_image: input.wireframe.clone(),
         summary,
         conflict: input.conflict.clone(),
         panels,
         settings,
     }
-}
-
-/// The model name without a repeated vendor prefix: a module that reports
-/// vendor "Acme" and model "Acme Foo" is shown as "Foo" under "Acme".
-fn display_name(vendor: &str, model: &str, id: &str) -> String {
-    let model = model.trim();
-    if model.is_empty() {
-        return id.to_owned();
-    }
-    let vendor = vendor.trim();
-    if !vendor.is_empty()
-        && let Some(head) = model.get(..vendor.len())
-    {
-        let rest = &model[vendor.len()..];
-        if head.eq_ignore_ascii_case(vendor)
-            && rest.starts_with(char::is_whitespace)
-            && !rest.trim().is_empty()
-        {
-            return rest.trim().to_owned();
-        }
-    }
-    model.to_owned()
-}
-
-impl BlockVm {
-    /// Move the setting index this block edits, used when several cards are
-    /// merged and the settings of the later ones follow the earlier ones.
-    fn shift_setting(&mut self, by: usize) {
-        match self {
-            Self::Chips { setting, .. }
-            | Self::Slider { setting, .. }
-            | Self::Toggle { setting, .. }
-            | Self::Matrix { setting, .. }
-            | Self::Zones { setting, .. }
-            | Self::Color { setting, .. }
-            | Self::Action { setting, .. }
-            | Self::Text { setting, .. }
-            | Self::ActionPick { setting, .. }
-            | Self::MacroSlot { setting, .. } => *setting += by,
-            Self::Readout { .. } => {}
-        }
-    }
-}
-
-/// Fold `other` into `base`: panels with the same id (or label) are
-/// concatenated, new panels are appended, and each setting keeps the record
-/// of the unit that owns it so reads and writes stay with their own module.
-fn merge_cards(base: &mut DeviceVm, other: DeviceVm) {
-    let setting_offset = base.settings.len();
-    let mut panel_slot: Vec<usize> = Vec::new();
-    for panel in other.panels {
-        let mut panel = panel;
-        for block in &mut panel.blocks {
-            block.shift_setting(setting_offset);
-        }
-        let existing = base.panels.iter().position(|candidate| {
-            candidate.id == panel.id || candidate.label.eq_ignore_ascii_case(&panel.label)
-        });
-        match existing {
-            Some(at) => {
-                panel_slot.push(at);
-                let target = &mut base.panels[at];
-                target.blocks.extend(panel.blocks);
-                target.wide |= panel.wide;
-                if target.note.is_empty() {
-                    target.note = panel.note;
-                }
-            }
-            None => {
-                panel_slot.push(base.panels.len());
-                base.panels.push(panel);
-            }
-        }
-    }
-    for mut setting in other.settings {
-        setting.panel = panel_slot.get(setting.panel).copied().unwrap_or(0);
-        base.settings.push(setting);
-    }
-    base.records.extend(other.records);
-    for module in other.modules {
-        if !base.modules.contains(&module) {
-            base.modules.push(module);
-        }
-    }
-    if base.firmware.is_empty() {
-        base.firmware = other.firmware;
-    }
-    if base.battery.is_none() {
-        base.battery = other.battery;
-    }
-    if base.conflict.is_none() {
-        base.conflict = other.conflict;
-    }
-    base.summary = base
-        .panels
-        .iter()
-        .map(|panel| panel.label.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join(" · ");
-}
-
-/// Merge cards that are the same physical device seen through different
-/// modules: same vendor and USB product id, one unit per module. Two units
-/// from the *same* module are never merged, and neither is any product id that
-/// is ambiguous (a module reporting it twice, or three cards where two modules
-/// each report two), since there is then no telling which unit pairs with which.
-fn merge_across_modules(cards: Vec<DeviceVm>) -> Vec<DeviceVm> {
-    let key = |card: &DeviceVm| (card.vendor.trim().to_ascii_lowercase(), card.pid);
-    let mut per_key: BTreeMap<(String, u16), BTreeMap<String, usize>> = BTreeMap::new();
-    for card in &cards {
-        *per_key
-            .entry(key(card))
-            .or_default()
-            .entry(card.module.clone())
-            .or_default() += 1;
-    }
-    let mergeable = |card: &DeviceVm| {
-        card.pid != 0
-            && per_key
-                .get(&key(card))
-                .is_some_and(|modules| modules.len() > 1 && modules.values().all(|n| *n == 1))
-    };
-    let mut out: Vec<DeviceVm> = Vec::new();
-    for card in cards {
-        if mergeable(&card)
-            && let Some(base) = out
-                .iter_mut()
-                .find(|base| key(base) == key(&card) && mergeable(base))
-        {
-            merge_cards(base, card);
-            continue;
-        }
-        out.push(card);
-    }
-    out
 }
 
 fn ordered_panels(panels: &[Panel]) -> Vec<&Panel> {
@@ -746,7 +605,16 @@ fn panel_vm(
     let mut matrix = false;
     let mut buttons = false;
     for key in &panel.settings {
-        let setting = setting_index.get(key).copied().unwrap_or(0);
+        let setting = match setting_index.get(key).copied() {
+            Some(setting) => setting,
+            None => {
+                blocks.push(BlockVm::Readout {
+                    label: key.clone(),
+                    value: "not indexed by the shell".to_owned(),
+                });
+                continue;
+            }
+        };
         match settings.get(key) {
             Some(caps) => {
                 matrix |= caps.kind == SettingKind::Matrix;
@@ -810,15 +678,28 @@ fn block_vms(
     let value = current.or(caps.default.as_ref());
     match &caps.kind {
         SettingKind::Slider => {
-            let min = caps.min.unwrap_or(0.0).round() as i32;
-            let max = caps.max.unwrap_or(100.0).round() as i32;
+            let raw_min = caps.min.unwrap_or(0.0);
+            let raw_max = caps.max.unwrap_or(100.0);
+            let min = raw_min.round() as i32;
+            let max = raw_max.round() as i32;
+            if !raw_min.is_finite() || !raw_max.is_finite() || min > max {
+                return vec![BlockVm::Readout {
+                    label: label(),
+                    value: value.map(value_text).unwrap_or_else(|| "—".to_owned()),
+                }];
+            }
+            let step = caps
+                .step
+                .filter(|step| step.is_finite() && *step >= 1.0)
+                .map_or(1, |step| step.round() as i32);
             let number = value.and_then(Value::as_f64).unwrap_or(min as f64);
-            let shown = number.round() as i32;
+            let shown = snap(number, min, max, step);
             vec![BlockVm::Slider {
                 label: label(),
                 value: shown,
                 min,
                 max,
+                step,
                 display: display_value(shown, caps.unit.as_deref()),
                 setting,
             }]
@@ -851,7 +732,13 @@ fn block_vms(
         }
         SettingKind::Toggle => vec![BlockVm::Toggle {
             label: label(),
-            on: value.and_then(Value::as_bool).unwrap_or(false),
+            on: value
+                .and_then(|value| {
+                    value
+                        .as_bool()
+                        .or_else(|| value.as_i64().map(|number| number != 0))
+                })
+                .unwrap_or(false),
             setting,
         }],
         SettingKind::Color => vec![BlockVm::Color {
@@ -870,10 +757,10 @@ fn block_vms(
                 .map(|layout| (layout.rows, layout.cols))
                 .unwrap_or((0, 0));
             let lit_map = value.and_then(object_map);
-            let mut lit = Vec::with_capacity(rows as usize * cols as usize);
+            let mut colors = Vec::with_capacity(rows as usize * cols as usize);
             for row in 0..rows {
                 for col in 0..cols {
-                    let on = caps
+                    let color = caps
                         .layout
                         .as_ref()
                         .and_then(|layout| {
@@ -883,15 +770,15 @@ fn block_vms(
                                 .find(|key| key.row == row && key.col == col)
                         })
                         .and_then(|key| key.id.as_ref())
-                        .map(|id| lit_map.is_some_and(|map| map.contains_key(id)))
-                        .unwrap_or(false);
-                    lit.push(on);
+                        .and_then(|id| lit_map.and_then(|map| map.get(id)))
+                        .and_then(cell_color);
+                    colors.push(color);
                 }
             }
             vec![BlockVm::Matrix {
                 rows,
                 cols,
-                lit,
+                colors,
                 setting,
             }]
         }
@@ -914,18 +801,30 @@ fn block_vms(
                                 .and_then(JsonValue::as_str)
                                 .filter(|color| is_hex_color(color))
                         })
-                        .unwrap_or("")
-                        .to_owned();
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_default();
                     let name = state
                         .and_then(JsonValue::as_object)
                         .and_then(|object| object.get("effect"))
                         .and_then(JsonValue::as_str)
                         .unwrap_or("");
+                    // Plain colours from older modules mean a fixed effect, and
+                    // an effect object without a mode field is inferred from the
+                    // effect name so the editor highlights the right chip.
                     let mode = state
                         .and_then(JsonValue::as_object)
                         .and_then(|object| object.get("mode"))
                         .and_then(JsonValue::as_u64)
-                        .unwrap_or(0) as u8;
+                        .map_or_else(
+                            || match name {
+                                "fixed" => 1,
+                                "breathing" => 2,
+                                "cycle" => 3,
+                                _ if color.is_empty() => 0,
+                                _ => 1,
+                            },
+                            |mode| mode.min(3) as u8,
+                        );
                     let shown = match (name, color.as_str()) {
                         ("", "") => "—".to_owned(),
                         ("", color) => color.to_owned(),
@@ -959,11 +858,20 @@ fn block_vms(
                         };
                         let (Some(id), Some(task)) = (
                             object.get("id").and_then(JsonValue::as_str),
-                            object.get("task").and_then(JsonValue::as_u64),
+                            object.get("task"),
                         ) else {
                             continue;
                         };
-                        tasks.insert(id, format!("0x{task:04x}"));
+                        let task = match task {
+                            JsonValue::Number(number) => {
+                                number.as_u64().map(|task| format!("0x{task:04x}"))
+                            }
+                            JsonValue::String(task) if !task.is_empty() => Some(task.clone()),
+                            _ => None,
+                        };
+                        if let Some(task) = task {
+                            tasks.insert(id, task);
+                        }
                     }
                 }
                 Some(Value::Other(JsonValue::Object(map))) => {
@@ -979,28 +887,59 @@ fn block_vms(
             if editable && !caps.options.is_empty() {
                 return action_pick_blocks(caps, setting, &tasks, state);
             }
-            caps.buttons
-                .iter()
-                .map(|button| {
-                    let label = if button.label.is_empty() {
-                        button.id.clone()
-                    } else {
-                        button.label.clone()
-                    };
-                    let value = tasks.get(button.id.as_str()).cloned().unwrap_or_default();
-                    if editable {
-                        BlockVm::Text {
-                            label,
-                            value,
-                            key: button.id.clone(),
-                            setting,
-                        }
-                    } else {
-                        BlockVm::Readout { label, value }
-                    }
-                })
-                .collect()
+            let writable = caps
+                .extra
+                .get("writable")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let label = |button: &charlotte_device_core::ButtonCaps| {
+                if button.label.is_empty() {
+                    button.id.clone()
+                } else {
+                    button.label.clone()
+                }
+            };
+            if writable {
+                let buttons = caps
+                    .buttons
+                    .iter()
+                    .map(|button| ButtonVm {
+                        id: button.id.clone(),
+                        label: label(button),
+                        action: tasks
+                            .get(button.id.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| "unassigned".to_owned()),
+                    })
+                    .collect();
+                vec![BlockVm::Buttons { buttons, setting }]
+            } else {
+                caps.buttons
+                    .iter()
+                    .map(|button| BlockVm::Readout {
+                        label: label(button),
+                        value: tasks
+                            .get(button.id.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| "unassigned".to_owned()),
+                    })
+                    .collect()
+            }
         }
+        SettingKind::Readout => vec![BlockVm::Readout {
+            label: label(),
+            value: value.map(value_text).unwrap_or_else(|| "—".to_owned()),
+        }],
+        SettingKind::Chart => vec![BlockVm::Readout {
+            label: label(),
+            value: value
+                .and_then(last_sample)
+                .unwrap_or_else(|| "no samples".to_owned()),
+        }],
+        SettingKind::Action => vec![BlockVm::Action {
+            label: label(),
+            setting,
+        }],
         SettingKind::Other(kind) if kind == "macro_editor" => {
             macro_slot_blocks(caps, setting, value, &label())
         }
@@ -1023,21 +962,6 @@ fn block_vms(
                 setting,
             })
             .collect(),
-        SettingKind::Readout => vec![BlockVm::Readout {
-            label: label(),
-            value: value.map(value_text).unwrap_or_else(|| "—".to_owned()),
-        }],
-        SettingKind::Chart => match value.and_then(last_sample) {
-            Some(text) => vec![BlockVm::Readout {
-                label: label(),
-                value: text,
-            }],
-            None => Vec::new(),
-        },
-        SettingKind::Action => vec![BlockVm::Action {
-            label: label(),
-            setting,
-        }],
         SettingKind::Other(kind) => vec![BlockVm::Readout {
             label: label(),
             value: format!("unsupported kind `{kind}`"),
@@ -1045,17 +969,365 @@ fn block_vms(
     }
 }
 
-/// Raw action text for display when no declared choice matches it:
-/// `key:ctrl+a` reads "Key: ctrl+a", anything else is shown as it is.
-fn prettify_action(raw: &str) -> String {
-    match raw.split_once(':') {
-        Some(("key", rest)) => format!("Key: {rest}"),
-        _ if raw.is_empty() => "—".to_owned(),
-        _ => raw.to_owned(),
+fn object_map(value: &Value) -> Option<&JsonMap<String, JsonValue>> {
+    match value {
+        Value::Other(JsonValue::Object(map)) => Some(map),
+        _ => None,
     }
 }
 
-/// A name a module keeps for an entry of another setting, for option labels
+/// Latest sample of a chart value: the last array element, or the value itself.
+fn last_sample(value: &Value) -> Option<String> {
+    match value {
+        Value::Other(JsonValue::Array(items)) => items.last().map(|item| match item {
+            JsonValue::String(text) => text.clone(),
+            other => other.to_string(),
+        }),
+        other => Some(value_text(other)),
+    }
+}
+
+pub fn value_text(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => "on".to_owned(),
+        Value::Bool(false) => "off".to_owned(),
+        Value::Int(v) => v.to_string(),
+        Value::Float(v) if v.fract() == 0.0 => format!("{v:.0}"),
+        Value::Float(v) => v.to_string(),
+        Value::String(v) => v.clone(),
+        Value::Other(json) => serde_json::to_string(json).unwrap_or_else(|_| "?".to_owned()),
+    }
+}
+
+fn display_value(value: i32, unit: Option<&str>) -> String {
+    match unit {
+        Some("%") => format!("{value}%"),
+        Some(unit) if !unit.is_empty() => format!("{value} {unit}"),
+        _ => value.to_string(),
+    }
+}
+
+/// Clamp to the declared range and snap to the declared step.
+fn snap(value: f64, min: i32, max: i32, step: i32) -> i32 {
+    if min > max {
+        return min;
+    }
+    let step = step.max(1);
+    let clamped = value.clamp(f64::from(min), f64::from(max));
+    let offset = ((clamped - f64::from(min)) / f64::from(step)).round() as i32;
+    (min + offset * step).clamp(min, max)
+}
+
+/// Colour of one matrix cell: a plain hex string, an object's `color` field,
+/// or the accent when the module only says the cell is on.
+fn cell_color(state: &JsonValue) -> Option<String> {
+    state
+        .as_str()
+        .filter(|color| is_hex_color(color))
+        .or_else(|| {
+            state
+                .as_object()
+                .and_then(|object| object.get("color"))
+                .and_then(JsonValue::as_str)
+                .filter(|color| is_hex_color(color))
+        })
+        .map(str::to_ascii_lowercase)
+}
+
+pub fn is_hex_color(text: &str) -> bool {
+    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+// ---------------------------------------------------------------------------
+// Setting parsing
+// ---------------------------------------------------------------------------
+
+/// Parse the string the UI sends for one setting into a module value.
+///
+/// The Slint controls encode their intent in a small, fixed vocabulary:
+///
+/// * slider → the number as text,
+/// * enum → the option index,
+/// * toggle → `true` / `false`,
+/// * color → `#RRGGBB`,
+/// * matrix → `row,col` to toggle one cell, or a JSON object of key → colour,
+/// * zones → `zone-id,#RRGGBB` (or the zone index), or a JSON object,
+/// * buttons → a JSON object of button id → action,
+/// * action → `run` (or `true` / `1`).
+///
+/// Invalid input is an error string that the caller shows inline; nothing is
+/// guessed or silently clamped.
+pub fn parse_setting_value(
+    caps: &SettingCaps,
+    raw: &str,
+    current: Option<&Value>,
+) -> Result<Value, String> {
+    let raw = raw.trim();
+    match &caps.kind {
+        SettingKind::Slider => {
+            let parsed = raw
+                .parse::<i64>()
+                .map(|int| int as f64)
+                .or_else(|_| raw.parse::<f64>())
+                .map_err(|_| format!("`{raw}` is not a number"))?;
+            if !parsed.is_finite() {
+                return Err(format!("`{raw}` is not a finite number"));
+            }
+            let min = caps.min.unwrap_or(f64::MIN);
+            let max = caps.max.unwrap_or(f64::MAX);
+            if !min.is_finite() || !max.is_finite() || min > max {
+                return Err("slider range is not valid".to_owned());
+            }
+            let mut number = parsed.clamp(min, max);
+            if let Some(step) = caps.step.filter(|step| step.is_finite() && *step > 0.0) {
+                let base = caps.min.unwrap_or(0.0);
+                number = (base + ((number - base) / step).round() * step).clamp(min, max);
+            }
+            if number.fract() == 0.0 && number >= i64::MIN as f64 && number <= i64::MAX as f64 {
+                Ok(Value::Int(number as i64))
+            } else {
+                Ok(Value::Float(number))
+            }
+        }
+        SettingKind::Enum => {
+            if let Ok(index) = raw.parse::<usize>()
+                && let Some(option) = caps.options.get(index)
+            {
+                return Ok(option.value.clone());
+            }
+            caps.options
+                .iter()
+                .find(|option| {
+                    (!option.label.is_empty() && option.label == raw)
+                        || value_text(&option.value) == raw
+                })
+                .map(|option| option.value.clone())
+                .ok_or_else(|| format!("`{raw}` is not one of the declared options"))
+        }
+        SettingKind::Toggle => match raw {
+            "true" | "on" | "1" => Ok(Value::Bool(true)),
+            "false" | "off" | "0" => Ok(Value::Bool(false)),
+            _ => Err(format!("`{raw}` is not a boolean")),
+        },
+        SettingKind::Color => {
+            if is_hex_color(raw) {
+                Ok(Value::String(raw.to_owned()))
+            } else {
+                Err(format!("`{raw}` is not a #RRGGBB colour"))
+            }
+        }
+        SettingKind::Matrix => parse_matrix(caps, raw, current),
+        SettingKind::Zones => parse_zones(caps, raw, current),
+        SettingKind::Buttons => parse_buttons(caps, raw, current),
+        SettingKind::Action => match raw {
+            "run" | "true" | "1" | "on" => Ok(Value::Bool(true)),
+            "false" | "0" => Ok(Value::Bool(false)),
+            _ => Err(format!("`{raw}` is not an action trigger")),
+        },
+        SettingKind::Readout | SettingKind::Chart => Err("this setting is read-only".to_owned()),
+        SettingKind::Other(kind) if kind == "text_map" => parse_text_map(caps, raw),
+        SettingKind::Other(kind) if kind == "macro_editor" => parse_macro_map(caps, raw),
+        SettingKind::Other(kind) => Err(format!("setting kind `{kind}` is not editable")),
+    }
+}
+
+fn parse_matrix(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
+    if raw.starts_with('{') {
+        let map = parse_color_object(raw, caps, |id| {
+            caps.layout
+                .as_ref()
+                .is_some_and(|layout| layout.keys.iter().any(|key| key.id.as_deref() == Some(id)))
+        })?;
+        return Ok(Value::Other(JsonValue::Object(map)));
+    }
+
+    let (row, col) = raw
+        .split_once(',')
+        .ok_or_else(|| "matrix input must be `row,col` or a JSON object".to_owned())?;
+    let row: u16 = row
+        .trim()
+        .parse()
+        .map_err(|_| format!("`{row}` is not a row number"))?;
+    let col: u16 = col
+        .trim()
+        .parse()
+        .map_err(|_| format!("`{col}` is not a column number"))?;
+
+    let layout = caps
+        .layout
+        .as_ref()
+        .ok_or_else(|| "matrix has no layout".to_owned())?;
+    let key = layout
+        .keys
+        .iter()
+        .find(|key| key.row == row && key.col == col)
+        .ok_or_else(|| format!("no key at row {row}, column {col}"))?;
+    let id = key
+        .id
+        .clone()
+        .ok_or_else(|| format!("key at row {row}, column {col} has no id"))?;
+
+    let mut map = current.and_then(object_map).cloned().unwrap_or_default();
+    if map.remove(&id).is_none() {
+        map.insert(id, JsonValue::String(ACCENT_HEX.to_owned()));
+    }
+    Ok(Value::Other(JsonValue::Object(map)))
+}
+
+fn parse_zones(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
+    let mut map = current.and_then(object_map).cloned().unwrap_or_default();
+
+    if raw.starts_with('{') {
+        let parsed =
+            parse_color_object(raw, caps, |id| caps.zones.iter().any(|zone| zone.id == id))?;
+        map.extend(parsed);
+        return Ok(Value::Other(JsonValue::Object(map)));
+    }
+
+    let (zone, color) = raw
+        .split_once(',')
+        .ok_or_else(|| "zone input must be `zone-id,#RRGGBB`".to_owned())?;
+    let color = color.trim();
+    if !is_hex_color(color) {
+        return Err(format!("`{color}` is not a #RRGGBB colour"));
+    }
+    let zone = zone.trim();
+    let id = if let Ok(index) = zone.parse::<usize>() {
+        caps.zones
+            .get(index)
+            .map(|zone| zone.id.clone())
+            .ok_or_else(|| format!("no zone {index}"))?
+    } else {
+        caps.zones
+            .iter()
+            .find(|candidate| candidate.id == zone)
+            .map(|candidate| candidate.id.clone())
+            .ok_or_else(|| format!("`{zone}` is not a declared zone"))?
+    };
+    // A bare colour means a solid effect; modules expect the full effect object.
+    map.insert(id, serde_json::json!({"effect": "fixed", "color": color}));
+    Ok(Value::Other(JsonValue::Object(map)))
+}
+
+/// Current button map for merging: object form as-is, array form normalized
+/// by `id` (task strings kept, task numbers rendered as `0x…` like the
+/// display path) so other buttons survive a one-button edit.
+fn buttons_current_map(current: Option<&Value>) -> JsonMap<String, JsonValue> {
+    match current {
+        Some(Value::Other(JsonValue::Object(map))) => map.clone(),
+        Some(Value::Other(JsonValue::Array(items))) => {
+            let mut map = JsonMap::new();
+            for item in items {
+                let Some(object) = item.as_object() else {
+                    continue;
+                };
+                let Some(id) = object.get("id").and_then(JsonValue::as_str) else {
+                    continue;
+                };
+                let task = match object.get("task") {
+                    Some(JsonValue::String(task)) if !task.is_empty() => {
+                        Some(JsonValue::String(task.clone()))
+                    }
+                    Some(JsonValue::Number(number)) => number
+                        .as_u64()
+                        .map(|task| JsonValue::String(format!("0x{task:04x}"))),
+                    _ => None,
+                };
+                if let Some(task) = task {
+                    map.insert(id.to_owned(), task);
+                }
+            }
+            map
+        }
+        _ => JsonMap::new(),
+    }
+}
+
+fn parse_buttons(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
+    let value: JsonValue = serde_json::from_str(raw)
+        .map_err(|error| format!("buttons value must be JSON: {error}"))?;
+    let JsonValue::Object(map) = value else {
+        return Err("buttons value must be a JSON object".to_owned());
+    };
+    for (id, action) in &map {
+        if !caps.buttons.iter().any(|button| &button.id == id) {
+            return Err(format!("`{id}` is not a declared button"));
+        }
+        if !action.as_str().is_some_and(|action| !action.is_empty()) {
+            return Err(format!("button `{id}` needs a non-empty action"));
+        }
+    }
+    // One row edits one button; keep the other buttons as the device last
+    // reported them instead of replacing the whole map with a partial one.
+    let mut merged = buttons_current_map(current);
+    merged.extend(map);
+    Ok(Value::Other(JsonValue::Object(merged)))
+}
+
+fn parse_color_object(
+    raw: &str,
+    _caps: &SettingCaps,
+    known: impl Fn(&str) -> bool,
+) -> Result<JsonMap<String, JsonValue>, String> {
+    let value: JsonValue =
+        serde_json::from_str(raw).map_err(|error| format!("value must be JSON: {error}"))?;
+    let JsonValue::Object(map) = value else {
+        return Err("value must be a JSON object".to_owned());
+    };
+    for (id, state) in &map {
+        if !known(id) {
+            return Err(format!("`{id}` is not declared by the module"));
+        }
+        let plain = state.as_str().is_some_and(is_hex_color);
+        let effect = state.as_object().is_some_and(|object| {
+            object
+                .get("effect")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|name| matches!(name, "off" | "fixed" | "breathing" | "cycle"))
+        });
+        if !plain && !effect {
+            return Err(format!("`{id}` needs a #RRGGBB colour or an effect object"));
+        }
+    }
+    Ok(map)
+}
+
+/// Title-cased effect name used in the zone summary row.
+fn effect_label(name: &str) -> &str {
+    match name {
+        "off" => "Off",
+        "fixed" => "Fixed",
+        "breathing" => "Breathing",
+        "cycle" => "Cycle",
+        other => other,
+    }
+}
+
+/// Pair a setting key with the parsed value from one UI control.
+#[allow(dead_code)]
+pub fn change_for(
+    caps: &SettingCaps,
+    key: &str,
+    raw: &str,
+    current: Option<&Value>,
+) -> Result<Change, String> {
+    Ok(Change {
+        key: key.to_owned(),
+        value: parse_setting_value(caps, raw, current)?,
+    })
+}
+
+/// True when the device list is empty; the home stage then shows its hint.
+#[allow(dead_code)]
+pub fn empty_state(devices: &[DeviceVm]) -> bool {
+    devices.is_empty()
+}
+
+#[allow(dead_code)]
+pub fn panel_count(device: &DeviceVm) -> usize {
+    device.panels.len()
+}
+
 /// that follow user edits (`label_from`).
 fn linked_name(
     option: &charlotte_device_core::EnumOption,
@@ -1184,263 +1456,13 @@ fn macro_slot_blocks(
         .collect()
 }
 
-/// For object values (a map of entries where the module answers with the whole
-/// map): `Some(true)` when every entry that was sent reads back the same,
-/// `Some(false)` when one does not, `None` when either side is not an object.
-/// An entry that is an object only has to match the fields that were sent, so
-/// read-only extras such as a rendered `script` do not count as a difference.
-pub fn map_entries_confirmed(requested: &Value, actual: &Value) -> Option<bool> {
-    let (sent, back) = (object_map(requested)?, object_map(actual)?);
-    fn matches(sent: &JsonValue, back: &JsonValue) -> bool {
-        match (sent, back) {
-            (JsonValue::Object(sent), JsonValue::Object(back)) => sent
-                .iter()
-                .all(|(key, value)| back.get(key).is_some_and(|other| matches(value, other))),
-            _ => sent == back,
-        }
+/// `key:ctrl+a` reads "Key: ctrl+a", anything else is shown as it is.
+fn prettify_action(raw: &str) -> String {
+    match raw.split_once(':') {
+        Some(("key", rest)) => format!("Key: {rest}"),
+        _ if raw.is_empty() => "—".to_owned(),
+        _ => raw.to_owned(),
     }
-    Some(
-        sent.iter()
-            .all(|(id, value)| back.get(id).is_some_and(|other| matches(value, other))),
-    )
-}
-
-fn object_map(value: &Value) -> Option<&JsonMap<String, JsonValue>> {
-    match value {
-        Value::Other(JsonValue::Object(map)) => Some(map),
-        _ => None,
-    }
-}
-
-/// Latest sample of a chart value: the last array element, or the value itself.
-fn last_sample(value: &Value) -> Option<String> {
-    match value {
-        Value::Other(JsonValue::Array(items)) => items.last().map(|item| match item {
-            JsonValue::String(text) => text.clone(),
-            other => other.to_string(),
-        }),
-        other => Some(value_text(other)),
-    }
-}
-
-pub fn value_text(value: &Value) -> String {
-    match value {
-        Value::Bool(true) => "on".to_owned(),
-        Value::Bool(false) => "off".to_owned(),
-        Value::Int(v) => v.to_string(),
-        Value::Float(v) if v.fract() == 0.0 => format!("{v:.0}"),
-        Value::Float(v) => v.to_string(),
-        Value::String(v) => v.clone(),
-        Value::Other(json) => serde_json::to_string(json).unwrap_or_else(|_| "?".to_owned()),
-    }
-}
-
-fn display_value(value: i32, unit: Option<&str>) -> String {
-    match unit {
-        Some("%") => format!("{value}%"),
-        Some(unit) if !unit.is_empty() => format!("{value} {unit}"),
-        _ => value.to_string(),
-    }
-}
-
-/// Parse a number typed into a slider's value field.
-///
-/// Accepts a whole number with or without the slider's unit (`3200`,
-/// `3200 dpi`, `45%`), surrounding spaces and a leading `+`/`-`. The value must
-/// lie in `min..=max`; it is never clamped. The error text is short enough to
-/// replace the row's label.
-pub fn parse_slider_entry(text: &str, min: i32, max: i32, suffix: &str) -> Result<i32, String> {
-    let mut body = text.trim();
-    let unit = suffix.trim();
-    if !unit.is_empty()
-        && body.len() >= unit.len()
-        && body.is_char_boundary(body.len() - unit.len())
-        && body[body.len() - unit.len()..].eq_ignore_ascii_case(unit)
-    {
-        body = body[..body.len() - unit.len()].trim_end();
-    }
-    if body.is_empty() {
-        return Err("Type a number".to_owned());
-    }
-    let digits = body.strip_prefix('+').unwrap_or(body);
-    let value: i32 = match digits.parse::<i32>() {
-        Ok(value) => value,
-        Err(_) => {
-            let whole = digits.strip_prefix('-').unwrap_or(digits);
-            return Err(
-                if !whole.is_empty() && whole.bytes().all(|b| b.is_ascii_digit()) {
-                    // A whole number too large for i32 is simply out of range.
-                    format!("Use {min}\u{2013}{max}{suffix}")
-                } else if digits.parse::<f64>().is_ok_and(f64::is_finite) {
-                    "Whole numbers only".to_owned()
-                } else {
-                    "Not a number".to_owned()
-                },
-            );
-        }
-    };
-    if value < min || value > max {
-        return Err(format!("Use {min}\u{2013}{max}{suffix}"));
-    }
-    Ok(value)
-}
-
-pub fn is_hex_color(text: &str) -> bool {
-    text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|ch| ch.is_ascii_hexdigit())
-}
-
-// ---------------------------------------------------------------------------
-// Setting parsing
-// ---------------------------------------------------------------------------
-
-/// Parse the string the UI sends for one setting into a module value.
-///
-/// The Slint controls encode their intent in a small, fixed vocabulary:
-///
-/// * slider → the number as text,
-/// * enum → the option index,
-/// * toggle → `true` / `false`,
-/// * color → `#RRGGBB`,
-/// * matrix → `row,col` to toggle one cell, or a JSON object of key → colour,
-/// * zones → `zone-id,#RRGGBB` (or the zone index), or a JSON object,
-/// * buttons → a JSON object of button id → action,
-/// * action → `run` (or `true` / `1`).
-///
-/// Invalid input is an error string that the caller shows inline; nothing is
-/// guessed or silently clamped.
-pub fn parse_setting_value(
-    caps: &SettingCaps,
-    raw: &str,
-    current: Option<&Value>,
-) -> Result<Value, String> {
-    let raw = raw.trim();
-    match &caps.kind {
-        SettingKind::Slider => {
-            if let Ok(int) = raw.parse::<i64>() {
-                Ok(Value::Int(int))
-            } else if let Ok(float) = raw.parse::<f64>() {
-                Ok(Value::Float(float))
-            } else {
-                Err(format!("`{raw}` is not a number"))
-            }
-        }
-        SettingKind::Enum => {
-            if let Ok(index) = raw.parse::<usize>()
-                && let Some(option) = caps.options.get(index)
-            {
-                return Ok(option.value.clone());
-            }
-            caps.options
-                .iter()
-                .find(|option| {
-                    (!option.label.is_empty() && option.label == raw)
-                        || value_text(&option.value) == raw
-                })
-                .map(|option| option.value.clone())
-                .ok_or_else(|| format!("`{raw}` is not one of the declared options"))
-        }
-        SettingKind::Toggle => match raw {
-            "true" | "on" | "1" => Ok(Value::Bool(true)),
-            "false" | "off" | "0" => Ok(Value::Bool(false)),
-            _ => Err(format!("`{raw}` is not a boolean")),
-        },
-        SettingKind::Color => {
-            if is_hex_color(raw) {
-                Ok(Value::String(raw.to_owned()))
-            } else {
-                Err(format!("`{raw}` is not a #RRGGBB colour"))
-            }
-        }
-        SettingKind::Matrix => parse_matrix(caps, raw, current),
-        SettingKind::Zones => parse_zones(caps, raw, current),
-        SettingKind::Buttons => parse_buttons(caps, raw),
-        SettingKind::Other(kind) if kind == "text_map" => parse_text_map(caps, raw),
-        SettingKind::Other(kind) if kind == "macro_editor" => parse_macro_map(caps, raw),
-        SettingKind::Action => match raw {
-            "run" | "true" | "1" | "on" => Ok(Value::Bool(true)),
-            "false" | "0" => Ok(Value::Bool(false)),
-            _ => Err(format!("`{raw}` is not an action trigger")),
-        },
-        SettingKind::Readout | SettingKind::Chart => Err("this setting is read-only".to_owned()),
-        SettingKind::Other(kind) => Err(format!("setting kind `{kind}` is not editable")),
-    }
-}
-
-fn parse_matrix(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
-    if raw.starts_with('{') {
-        let map = parse_color_object(raw, caps, |id| {
-            caps.layout
-                .as_ref()
-                .is_some_and(|layout| layout.keys.iter().any(|key| key.id.as_deref() == Some(id)))
-        })?;
-        return Ok(Value::Other(JsonValue::Object(map)));
-    }
-
-    let (row, col) = raw
-        .split_once(',')
-        .ok_or_else(|| "matrix input must be `row,col` or a JSON object".to_owned())?;
-    let row: u16 = row
-        .trim()
-        .parse()
-        .map_err(|_| format!("`{row}` is not a row number"))?;
-    let col: u16 = col
-        .trim()
-        .parse()
-        .map_err(|_| format!("`{col}` is not a column number"))?;
-
-    let layout = caps
-        .layout
-        .as_ref()
-        .ok_or_else(|| "matrix has no layout".to_owned())?;
-    let key = layout
-        .keys
-        .iter()
-        .find(|key| key.row == row && key.col == col)
-        .ok_or_else(|| format!("no key at row {row}, column {col}"))?;
-    let id = key
-        .id
-        .clone()
-        .ok_or_else(|| format!("key at row {row}, column {col} has no id"))?;
-
-    let mut map = current.and_then(object_map).cloned().unwrap_or_default();
-    if map.remove(&id).is_none() {
-        map.insert(id, JsonValue::String(ACCENT_HEX.to_owned()));
-    }
-    Ok(Value::Other(JsonValue::Object(map)))
-}
-
-fn parse_zones(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
-    let mut map = current.and_then(object_map).cloned().unwrap_or_default();
-
-    if raw.starts_with('{') {
-        let parsed =
-            parse_color_object(raw, caps, |id| caps.zones.iter().any(|zone| zone.id == id))?;
-        return Ok(Value::Other(JsonValue::Object(parsed)));
-    }
-
-    let (zone, color) = raw
-        .split_once(',')
-        .ok_or_else(|| "zone input must be `zone-id,#RRGGBB`".to_owned())?;
-    let color = color.trim();
-    if !is_hex_color(color) {
-        return Err(format!("`{color}` is not a #RRGGBB colour"));
-    }
-    let zone = zone.trim();
-    let id = if let Ok(index) = zone.parse::<usize>() {
-        caps.zones
-            .get(index)
-            .map(|zone| zone.id.clone())
-            .ok_or_else(|| format!("no zone {index}"))?
-    } else {
-        caps.zones
-            .iter()
-            .find(|candidate| candidate.id == zone)
-            .map(|candidate| candidate.id.clone())
-            .ok_or_else(|| format!("`{zone}` is not a declared zone"))?
-    };
-    // A bare colour means a solid effect; modules expect the full effect object.
-    map.insert(id, serde_json::json!({"effect": "fixed", "color": color}));
-    Ok(Value::Other(JsonValue::Object(map)))
 }
 
 /// `key=text` (one entry, as the text editor sends it) as a one-entry object.
@@ -1452,7 +1474,6 @@ fn single_entry(raw: &str) -> Option<JsonValue> {
     Some(serde_json::json!({ key.trim(): text.trim() }))
 }
 
-/// `text_map` input: a JSON object of entry id → string, or `id=text`.
 /// Entry ids must be declared in `buttons`; the module validates the text.
 fn parse_text_map(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
     let value = match single_entry(raw) {
@@ -1474,8 +1495,6 @@ fn parse_text_map(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
     Ok(Value::Other(JsonValue::Object(map)))
 }
 
-/// `macro_editor` input: a JSON object of slot → macro object or script text,
-/// or `slot=script text`. Slots must be declared in `buttons`; the module
 /// validates the rest.
 fn parse_macro_map(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
     let value = match single_entry(raw) {
@@ -1495,90 +1514,6 @@ fn parse_macro_map(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
         }
     }
     Ok(Value::Other(JsonValue::Object(map)))
-}
-
-fn parse_buttons(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
-    let value: JsonValue = match single_entry(raw) {
-        Some(value) => value,
-        None => serde_json::from_str(raw)
-            .map_err(|error| format!("buttons value must be JSON: {error}"))?,
-    };
-    let JsonValue::Object(map) = value else {
-        return Err("buttons value must be a JSON object".to_owned());
-    };
-    for (id, action) in &map {
-        if !caps.buttons.iter().any(|button| &button.id == id) {
-            return Err(format!("`{id}` is not a declared button"));
-        }
-        if !action.as_str().is_some_and(|action| !action.is_empty()) {
-            return Err(format!("button `{id}` needs a non-empty action"));
-        }
-    }
-    Ok(Value::Other(JsonValue::Object(map)))
-}
-
-fn parse_color_object(
-    raw: &str,
-    _caps: &SettingCaps,
-    known: impl Fn(&str) -> bool,
-) -> Result<JsonMap<String, JsonValue>, String> {
-    let value: JsonValue =
-        serde_json::from_str(raw).map_err(|error| format!("value must be JSON: {error}"))?;
-    let JsonValue::Object(map) = value else {
-        return Err("value must be a JSON object".to_owned());
-    };
-    for (id, state) in &map {
-        if !known(id) {
-            return Err(format!("`{id}` is not declared by the module"));
-        }
-        let plain = state.as_str().is_some_and(is_hex_color);
-        let effect = state.as_object().is_some_and(|object| {
-            object
-                .get("effect")
-                .and_then(JsonValue::as_str)
-                .is_some_and(|name| matches!(name, "off" | "fixed" | "breathing" | "cycle"))
-        });
-        if !plain && !effect {
-            return Err(format!("`{id}` needs a #RRGGBB colour or an effect object"));
-        }
-    }
-    Ok(map)
-}
-
-/// Title-cased effect name used in the zone summary row.
-fn effect_label(name: &str) -> &str {
-    match name {
-        "off" => "Off",
-        "fixed" => "Fixed",
-        "breathing" => "Breathing",
-        "cycle" => "Cycle",
-        other => other,
-    }
-}
-
-/// Pair a setting key with the parsed value from one UI control.
-#[allow(dead_code)]
-pub fn change_for(
-    caps: &SettingCaps,
-    key: &str,
-    raw: &str,
-    current: Option<&Value>,
-) -> Result<Change, String> {
-    Ok(Change {
-        key: key.to_owned(),
-        value: parse_setting_value(caps, raw, current)?,
-    })
-}
-
-/// True when the device list is empty; the home stage then shows its hint.
-#[allow(dead_code)]
-pub fn empty_state(devices: &[DeviceVm]) -> bool {
-    devices.is_empty()
-}
-
-#[allow(dead_code)]
-pub fn panel_count(device: &DeviceVm) -> usize {
-    device.panels.len()
 }
 
 #[cfg(test)]
@@ -1765,6 +1700,7 @@ mod tests {
                 ),
                 snapshot: snapshot.clone(),
                 conflict: Some("Synapse".to_owned()),
+                wireframe: None,
             },
             DeviceInput {
                 record: 1,
@@ -1796,6 +1732,7 @@ mod tests {
                     extra: Extra::new(),
                 },
                 conflict: None,
+                wireframe: None,
             },
         ]
     }
@@ -1835,11 +1772,15 @@ mod tests {
         }
         match &keyboard.panels[0].blocks[1] {
             BlockVm::Matrix {
-                rows, cols, lit, ..
+                rows, cols, colors, ..
             } => {
                 assert_eq!((*rows, *cols), (2, 2));
-                assert!(lit[0], "k00 is lit");
-                assert!(!lit[3], "k11 is off");
+                assert_eq!(
+                    colors[0].as_deref(),
+                    Some("#ff8800"),
+                    "k00 keeps its colour"
+                );
+                assert_eq!(colors[3], None, "k11 is off");
             }
             other => panic!("expected matrix, got {other:?}"),
         }
@@ -1858,19 +1799,17 @@ mod tests {
         assert_eq!(mouse.panels.len(), 1);
         assert_eq!(mouse.battery, None);
         match &mouse.panels[0].blocks[0] {
-            BlockVm::Text {
-                label, value, key, ..
-            } => {
-                assert_eq!(label, "Left click");
-                assert_eq!(value, "left-click");
-                assert_eq!(key, "left");
+            BlockVm::Buttons { buttons, .. } => {
+                assert_eq!(buttons[0].label, "Left click");
+                assert_eq!(buttons[0].action, "left-click");
             }
-            other => panic!("expected editable button entry, got {other:?}"),
+            other => panic!("expected buttons editor, got {other:?}"),
         }
         match &mouse.panels[0].blocks[1] {
             BlockVm::Zones { zones, .. } => {
                 assert_eq!(zones[0].color, "#00ff00");
                 assert_eq!(zones[0].effect, "#00ff00");
+                assert_eq!(zones[0].mode, 1, "a plain colour means a fixed effect");
             }
             other => panic!("expected zones, got {other:?}"),
         }
@@ -1948,303 +1887,6 @@ mod tests {
     }
 
     #[test]
-    fn text_map_entries_edit_and_parse() {
-        let mut caps = SettingCaps::new(SettingKind::Other("text_map".to_owned()), "Macros");
-        caps.buttons = vec![ButtonCaps {
-            id: "1".to_owned(),
-            label: "Macro 1".to_owned(),
-            extra: Extra::new(),
-        }];
-        let value = Value::Other(serde_json::json!({"1": "ctrl+c"}));
-        match block_vms(&caps, 3, Some(&value), &BTreeMap::new()).as_slice() {
-            [
-                BlockVm::Text {
-                    label,
-                    value,
-                    key,
-                    setting,
-                },
-            ] => {
-                assert_eq!((label.as_str(), value.as_str()), ("Macro 1", "ctrl+c"));
-                assert_eq!((key.as_str(), *setting), ("1", 3));
-            }
-            other => panic!("expected one text entry, got {other:?}"),
-        }
-        assert_eq!(
-            parse_setting_value(&caps, "1=a; 30ms", None),
-            Ok(Value::Other(serde_json::json!({"1": "a; 30ms"})))
-        );
-        assert!(parse_setting_value(&caps, "9=a", None).is_err());
-        let buttons = caps_buttons();
-        assert_eq!(
-            parse_setting_value(&buttons, "left=macro:1", None),
-            Ok(Value::Other(serde_json::json!({"left": "macro:1"})))
-        );
-    }
-
-    fn picker_caps() -> SettingCaps {
-        let mut caps = SettingCaps::new(SettingKind::Buttons, "Button assignments");
-        caps.buttons = vec![
-            ButtonCaps {
-                id: "b1".to_owned(),
-                label: "Left click".to_owned(),
-                extra: Extra::new(),
-            },
-            ButtonCaps {
-                id: "b2".to_owned(),
-                label: String::new(),
-                extra: Extra::new(),
-            },
-        ];
-        let option = |value: &str, label: &str| EnumOption {
-            value: Value::String(value.to_owned()),
-            label: label.to_owned(),
-            extra: Extra::new(),
-        };
-        let mut macro_one = option("macro:1", "Macro 1");
-        macro_one.extra.insert(
-            "label_from".to_owned(),
-            serde_json::json!({"setting": "onboard.macros", "id": "1", "field": "name"}),
-        );
-        caps.options = vec![
-            option("mouse:left", "Left click"),
-            option("disabled", "Disabled"),
-            macro_one,
-        ];
-        caps.extra
-            .insert("keys".to_owned(), serde_json::json!(["a", "ctrl"]));
-        caps.extra
-            .insert("custom_hint".to_owned(), serde_json::json!("key:ctrl+a"));
-        caps
-    }
-
-    #[test]
-    fn buttons_with_declared_choices_become_pickers_with_names() {
-        let caps = picker_caps();
-        let value = Value::Other(serde_json::json!({"b1": "mouse:left", "b2": "key:ctrl+a"}));
-        let mut state = BTreeMap::new();
-        state.insert(
-            "onboard.macros".to_owned(),
-            Value::Other(serde_json::json!({"1": {"name": "Spam F12"}})),
-        );
-        let blocks = block_vms(&caps, 2, Some(&value), &state);
-        let [
-            BlockVm::ActionPick {
-                label,
-                current_label,
-                choices,
-                keys,
-                hint,
-                ..
-            },
-            BlockVm::ActionPick {
-                label: second,
-                current_label: shown,
-                key,
-                ..
-            },
-        ] = blocks.as_slice()
-        else {
-            panic!("expected two pickers, got {blocks:?}");
-        };
-        assert_eq!(
-            (label.as_str(), current_label.as_str()),
-            ("Left click", "Left click")
-        );
-        // No label: the id stands in. An unlisted action is shown readably.
-        assert_eq!((second.as_str(), key.as_str()), ("b2", "b2"));
-        assert_eq!(shown, "Key: ctrl+a");
-        // A macro option follows the macro's name.
-        assert_eq!(choices[2].label, "Macro 1 · Spam F12");
-        assert_eq!(choices[2].value, "macro:1");
-        assert_eq!(keys.as_slice(), ["a", "ctrl"]);
-        assert_eq!(hint, "key:ctrl+a");
-
-        // Without a name, the plain label is kept.
-        let blocks = block_vms(&caps, 2, Some(&value), &BTreeMap::new());
-        let BlockVm::ActionPick { choices, .. } = &blocks[0] else {
-            panic!("picker expected");
-        };
-        assert_eq!(choices[2].label, "Macro 1");
-    }
-
-    #[test]
-    fn a_picker_edit_parses_like_any_button_edit() {
-        let caps = picker_caps();
-        assert_eq!(
-            parse_setting_value(&caps, "b2=macro:1", None),
-            Ok(Value::Other(serde_json::json!({"b2": "macro:1"})))
-        );
-        assert!(parse_setting_value(&caps, "b9=macro:1", None).is_err());
-    }
-
-    fn macro_caps() -> SettingCaps {
-        let mut caps = SettingCaps::new(SettingKind::Other("macro_editor".to_owned()), "Macros");
-        caps.buttons = vec![ButtonCaps {
-            id: "1".to_owned(),
-            label: "Macro 1".to_owned(),
-            extra: Extra::new(),
-        }];
-        caps.extra.insert(
-            "modes".to_owned(),
-            serde_json::json!([{"value": "once", "label": "Run once", "fields": []},
-                {"value": "toggle", "label": "Toggle on / off", "fields": ["interval_ms"]}]),
-        );
-        caps.extra.insert(
-            "step_kinds".to_owned(),
-            serde_json::json!([{"value": "tap", "label": "Tap keys"}]),
-        );
-        caps
-    }
-
-    #[test]
-    fn macro_slots_show_name_mode_and_step_count() {
-        let caps = macro_caps();
-        let value = Value::Other(serde_json::json!({"1": {
-            "name": "Spam", "mode": "toggle", "interval_ms": 200,
-            "steps": [{"type": "tap", "keys": "f12"}],
-        }}));
-        let blocks = block_vms(&caps, 4, Some(&value), &BTreeMap::new());
-        let [
-            BlockVm::MacroSlot {
-                label,
-                summary,
-                key,
-                setting,
-                draft,
-                ..
-            },
-        ] = blocks.as_slice()
-        else {
-            panic!("expected one macro slot, got {blocks:?}");
-        };
-        assert_eq!(
-            (label.as_str(), key.as_str(), *setting),
-            ("Macro 1", "1", 4)
-        );
-        assert_eq!(summary, "Spam · Toggle on / off · 1 step");
-        assert_eq!(draft.interval_ms, 200);
-
-        // An empty slot says so.
-        let blocks = block_vms(&caps, 4, None, &BTreeMap::new());
-        let [BlockVm::MacroSlot { summary, .. }] = blocks.as_slice() else {
-            panic!("slot expected");
-        };
-        assert_eq!(summary, "Empty");
-    }
-
-    #[test]
-    fn a_macro_editor_without_declared_modes_is_not_offered() {
-        let caps = SettingCaps::new(SettingKind::Other("macro_editor".to_owned()), "Macros");
-        let blocks = block_vms(&caps, 4, None, &BTreeMap::new());
-        assert!(matches!(blocks.as_slice(), [BlockVm::Readout { .. }]));
-    }
-
-    #[test]
-    fn macro_edits_accept_objects_or_script_text_for_declared_slots() {
-        let caps = macro_caps();
-        let object = r#"{"1": {"mode": "once", "steps": []}}"#;
-        assert!(parse_setting_value(&caps, object, None).is_ok());
-        assert_eq!(
-            parse_setting_value(&caps, "1=a; 30ms", None),
-            Ok(Value::Other(serde_json::json!({"1": "a; 30ms"})))
-        );
-        assert!(parse_setting_value(&caps, r#"{"7": "a"}"#, None).is_err());
-        assert!(parse_setting_value(&caps, r#"{"1": 5}"#, None).is_err());
-        assert!(parse_setting_value(&caps, "nonsense", None).is_err());
-    }
-
-    #[test]
-    fn map_edits_are_judged_by_the_entries_that_changed() {
-        let sent = Value::Other(serde_json::json!({"1": {"mode": "once", "steps": []}}));
-        let back = Value::Other(serde_json::json!({
-            "1": {"mode": "once", "steps": [], "script": ""},
-            "2": {"mode": "once", "steps": []},
-        }));
-        assert_eq!(map_entries_confirmed(&sent, &back), Some(true));
-        let different = Value::Other(serde_json::json!({"1": {"mode": "toggle", "steps": []}}));
-        assert_eq!(map_entries_confirmed(&sent, &different), Some(false));
-        assert_eq!(map_entries_confirmed(&Value::Int(3), &Value::Int(3)), None);
-    }
-
-    #[test]
-    fn declared_class_wins_over_heuristics() {
-        assert_eq!(declared_class(Some("headset")), Some(DeviceClass::Headset));
-        assert_eq!(declared_class(Some("Mouse")), Some(DeviceClass::Mouse));
-        assert_eq!(
-            declared_class(Some("microphone")),
-            Some(DeviceClass::Microphone)
-        );
-        assert_eq!(declared_class(Some("hologram")), None);
-        assert_eq!(declared_class(None), None);
-        // A Kraken-like unknown PID/model would guess keyboard without the hint.
-        assert_eq!(class_for(0x056d, "Kraken V4 X"), DeviceClass::Keyboard);
-    }
-
-    #[test]
-    fn slider_entry_strips_units_and_checks_bounds() {
-        // The G502 DPI range from the module: 100-25600.
-        let dpi = |text: &str| parse_slider_entry(text, 100, 25600, " dpi");
-        assert_eq!(dpi("3200"), Ok(3200));
-        assert_eq!(dpi("  3200  "), Ok(3200));
-        assert_eq!(dpi("3200 dpi"), Ok(3200));
-        assert_eq!(dpi("3200dpi"), Ok(3200));
-        assert_eq!(dpi("3200 DPI"), Ok(3200));
-        assert_eq!(dpi("+800"), Ok(800));
-        // Bounds are inclusive and never clamped.
-        assert_eq!(dpi("100"), Ok(100));
-        assert_eq!(dpi("25600"), Ok(25600));
-        let range = "Use 100\u{2013}25600 dpi".to_owned();
-        assert_eq!(dpi("99"), Err(range.clone()));
-        assert_eq!(dpi("25601"), Err(range.clone()));
-        assert_eq!(dpi("-5"), Err(range.clone()));
-        // Not numbers.
-        assert_eq!(dpi(""), Err("Type a number".to_owned()));
-        assert_eq!(dpi("dpi"), Err("Type a number".to_owned()));
-        assert_eq!(dpi("fast"), Err("Not a number".to_owned()));
-        assert_eq!(dpi("32 00"), Err("Not a number".to_owned()));
-        assert_eq!(dpi("3200.5"), Err("Whole numbers only".to_owned()));
-        assert_eq!(dpi("99999999999"), Err(range.clone()));
-        assert_eq!(dpi("inf"), Err("Not a number".to_owned()));
-        assert_eq!(dpi("1e3"), Err("Whole numbers only".to_owned()));
-        // A percent slider, and a unit-less one with a negative range.
-        assert_eq!(parse_slider_entry("45%", 0, 100, "%"), Ok(45));
-        assert_eq!(parse_slider_entry("45 %", 0, 100, "%"), Ok(45));
-        assert_eq!(
-            parse_slider_entry("101%", 0, 100, "%"),
-            Err("Use 0\u{2013}100%".to_owned())
-        );
-        assert_eq!(parse_slider_entry("-3 dB", -12, 12, " dB"), Ok(-3));
-        assert_eq!(parse_slider_entry("7", 0, 42, ""), Ok(7));
-    }
-
-    #[test]
-    fn microphone_class_has_its_own_glyph_art_and_stage_slot() {
-        let mic = DeviceClass::Microphone;
-        assert_eq!(mic.glyph(), 5);
-        assert_eq!(mic.generic_wireframe(), Wireframe::GenericMicrophone);
-        assert_eq!(Wireframe::GenericMicrophone.art(), 8);
-        // Sorts after every other class on the stage.
-        for other in [
-            DeviceClass::Laptop,
-            DeviceClass::Keyboard,
-            DeviceClass::Mouse,
-            DeviceClass::Headset,
-        ] {
-            assert!(other.rank() < mic.rank());
-            assert_ne!(other.glyph(), mic.glyph());
-        }
-        // Unknown PIDs get the generic microphone art, not a headset or keyboard.
-        assert_eq!(wireframe_for(0x1234, mic), Wireframe::GenericMicrophone);
-        // The name guess finds it, but a headset microphone stays a headset.
-        assert_eq!(class_for(0x1234, "Studio Microphone"), mic);
-        assert_eq!(
-            class_for(0x1234, "Gaming Headset Microphone"),
-            DeviceClass::Headset
-        );
-    }
-
-    #[test]
     fn slider_parses_numbers_and_rejects_text() {
         let caps = caps_slider();
         assert_eq!(parse_setting_value(&caps, "42", None), Ok(Value::Int(42)));
@@ -2253,6 +1895,78 @@ mod tests {
             Ok(Value::Float(12.5))
         );
         assert!(parse_setting_value(&caps, "loud", None).is_err());
+        assert!(parse_setting_value(&caps, "inf", None).is_err());
+    }
+
+    #[test]
+    fn slider_snaps_to_the_declared_step_and_range() {
+        let mut caps = caps_slider();
+        caps.step = Some(5.0);
+        assert_eq!(parse_setting_value(&caps, "57", None), Ok(Value::Int(55)));
+        assert_eq!(parse_setting_value(&caps, "58", None), Ok(Value::Int(60)));
+        assert_eq!(
+            parse_setting_value(&caps, "1000", None),
+            Ok(Value::Int(100))
+        );
+        assert_eq!(parse_setting_value(&caps, "-7", None), Ok(Value::Int(0)));
+        caps.step = Some(0.5);
+        assert_eq!(
+            parse_setting_value(&caps, "12.3", None),
+            Ok(Value::Float(12.5))
+        );
+    }
+
+    #[test]
+    fn slider_with_inverted_or_nonfinite_range_degrades_to_readout() {
+        let mut caps = caps_slider();
+        caps.min = Some(80.0);
+        caps.max = Some(20.0);
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)), &BTreeMap::new());
+        assert!(
+            matches!(&blocks[0], BlockVm::Readout { label, value } if label == "Brightness" && value == "50"),
+            "inverted range must degrade to readout, got {:?}",
+            blocks[0]
+        );
+        assert_eq!(
+            snap(50.0, 80, 20, 1),
+            80,
+            "snap must not panic on min > max"
+        );
+        assert!(parse_setting_value(&caps, "50", None).is_err());
+
+        caps.min = Some(f64::NAN);
+        caps.max = Some(100.0);
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)), &BTreeMap::new());
+        assert!(matches!(blocks[0], BlockVm::Readout { .. }));
+        assert!(parse_setting_value(&caps, "50", None).is_err());
+    }
+
+    #[test]
+    fn toggle_accepts_a_numeric_one_from_older_modules() {
+        let caps = SettingCaps::new(SettingKind::Toggle, "Sync");
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(1)), &BTreeMap::new());
+        assert!(matches!(blocks[0], BlockVm::Toggle { on: true, .. }));
+    }
+
+    #[test]
+    fn read_only_buttons_stay_readouts() {
+        let mut caps = caps_buttons();
+        caps.extra
+            .insert("writable".to_owned(), JsonValue::Bool(false));
+        let blocks = block_vms(
+            &caps,
+            0,
+            Some(&Value::Other(serde_json::json!({"left": "left-click"}))),
+            &BTreeMap::new(),
+        );
+        assert!(matches!(&blocks[0], BlockVm::Readout { value, .. } if value == "left-click"));
+    }
+
+    #[test]
+    fn chart_without_samples_is_an_honest_readout() {
+        let caps = SettingCaps::new(SettingKind::Chart, "History");
+        let blocks = block_vms(&caps, 0, None, &BTreeMap::new());
+        assert!(matches!(&blocks[0], BlockVm::Readout { value, .. } if value == "no samples"));
     }
 
     #[test]
@@ -2344,9 +2058,46 @@ mod tests {
         );
         assert!(parse_setting_value(&zones, r#"{"logo":{"effect":"sparkle"}}"#, None).is_err());
 
+        // JSON path merges into the current map like the comma path, so a
+        // single-zone edit keeps the other zones.
+        let current = Value::Other(serde_json::json!({"logo": "#000000", "wheel": "#111111"}));
+        let value = parse_setting_value(
+            &zones,
+            r##"{"logo":{"effect":"fixed","color":"#222222"}}"##,
+            Some(&current),
+        )
+        .unwrap();
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({
+                "logo": {"effect": "fixed", "color": "#222222"},
+                "wheel": "#111111"
+            })),
+            "JSON zone edit keeps the other zones"
+        );
+
         let buttons = caps_buttons();
         let value = parse_setting_value(&buttons, "{\"left\":\"back\"}", None).unwrap();
         assert_eq!(value, Value::Other(serde_json::json!({"left": "back"})));
+        let current =
+            Value::Other(serde_json::json!({"left": "left-click", "right": "right-click"}));
+        let value = parse_setting_value(&buttons, "{\"left\":\"back\"}", Some(&current)).unwrap();
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({"left": "back", "right": "right-click"})),
+            "editing one button keeps the rest of the map"
+        );
+        // Array-form current (id/task objects) is normalized into a map first.
+        let current = Value::Other(serde_json::json!([
+            {"id": "left", "task": "left-click"},
+            {"id": "right", "task": "right-click"}
+        ]));
+        let value = parse_setting_value(&buttons, "{\"left\":\"back\"}", Some(&current)).unwrap();
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({"left": "back", "right": "right-click"})),
+            "array-form current keeps the other buttons"
+        );
         assert!(parse_setting_value(&buttons, "{\"side\":\"back\"}", None).is_err());
     }
 
@@ -2389,6 +2140,7 @@ mod tests {
             ),
             snapshot: Snapshot::default(),
             conflict: None,
+            wireframe: None,
         };
         let bundle = Bundle::build(Vec::new(), vec![input]);
         match &bundle.devices[0].panels[0].blocks[0] {
@@ -2400,128 +2152,6 @@ mod tests {
         }
         assert_eq!(bundle.devices[0].battery, None);
         assert_eq!(bundle.devices[0].firmware, "");
-    }
-
-    fn card(
-        record: usize,
-        module: &str,
-        id: &str,
-        vendor: &str,
-        model: &str,
-        pid: u16,
-    ) -> DeviceInput {
-        let mut info = info(
-            id,
-            model,
-            pid,
-            vec![panel_of("lighting", &["light.brightness"])],
-            vec![("light.brightness", caps_slider())],
-        );
-        info.vendor = vendor.to_owned();
-        DeviceInput {
-            record,
-            module_id: module.to_owned(),
-            info,
-            snapshot: Snapshot::default(),
-            conflict: None,
-        }
-    }
-
-    #[test]
-    fn the_same_product_from_two_modules_becomes_one_card() {
-        let mut audio = card(0, "audio", "audio", "Acme", "Acme Foo X", 0x56d);
-        audio.info.panels = vec![panel_of("audio", &["light.brightness"])];
-        let mut light = card(1, "light", "light", "Acme", "Foo X", 0x56d);
-        light.info.panels = vec![
-            panel_of("lighting", &["light.brightness"]),
-            panel_of("audio", &["light.brightness"]),
-        ];
-        let bundle = Bundle::build(Vec::new(), vec![audio, light]);
-        assert_eq!(bundle.devices.len(), 1);
-        let merged = &bundle.devices[0];
-        assert_eq!(merged.name, "Foo X");
-        assert_eq!(merged.records.len(), 2);
-        assert_eq!(merged.modules.len(), 2);
-        // Panels with the same id join; new ones are added.
-        let labels: Vec<&str> = merged
-            .panels
-            .iter()
-            .map(|panel| panel.id.as_str())
-            .collect();
-        assert_eq!(labels, ["audio", "lighting"]);
-        assert_eq!(merged.panels[0].blocks.len(), 2);
-        // Every block edits a setting that is owned by the right record.
-        let owners: Vec<usize> = merged
-            .settings
-            .iter()
-            .map(|setting| setting.record)
-            .collect();
-        assert_eq!(owners, [0, 1]);
-        for panel in &merged.panels {
-            for block in &panel.blocks {
-                if let BlockVm::Slider { setting, .. } = block {
-                    assert!(*setting < merged.settings.len());
-                }
-            }
-        }
-        let record_of_block = |panel: usize, block: usize| match &merged.panels[panel].blocks[block]
-        {
-            BlockVm::Slider { setting, .. } => merged.settings[*setting].record,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(record_of_block(0, 0), 0);
-        assert_eq!(record_of_block(0, 1), 1);
-        assert_eq!(record_of_block(1, 0), 1);
-    }
-
-    #[test]
-    fn identical_units_from_one_module_never_merge() {
-        let one = card(0, "mice", "m1", "Acme", "Mouse", 0x1234);
-        let two = card(1, "mice", "m2", "Acme", "Mouse", 0x1234);
-        let bundle = Bundle::build(Vec::new(), vec![one, two]);
-        assert_eq!(bundle.devices.len(), 2);
-        assert!(
-            bundle
-                .devices
-                .iter()
-                .all(|device| device.records.len() == 1)
-        );
-    }
-
-    #[test]
-    fn ambiguous_pairings_and_different_products_stay_separate() {
-        // Two units in one module plus one in another: no way to pair them.
-        let cards = vec![
-            card(0, "a", "a1", "Acme", "Mouse", 0x1234),
-            card(1, "a", "a2", "Acme", "Mouse", 0x1234),
-            card(2, "b", "b1", "Acme", "Mouse", 0x1234),
-        ];
-        assert_eq!(Bundle::build(Vec::new(), cards).devices.len(), 3);
-        // Same pid, different vendor.
-        let cards = vec![
-            card(0, "a", "a1", "Acme", "Thing", 0x1234),
-            card(1, "b", "b1", "Other", "Thing", 0x1234),
-        ];
-        assert_eq!(Bundle::build(Vec::new(), cards).devices.len(), 2);
-        // Different pid.
-        let cards = vec![
-            card(0, "a", "a1", "Acme", "Thing", 0x1234),
-            card(1, "b", "b1", "Acme", "Thing", 0x1235),
-        ];
-        assert_eq!(Bundle::build(Vec::new(), cards).devices.len(), 2);
-    }
-
-    #[test]
-    fn vendor_prefix_is_not_repeated_in_the_name() {
-        assert_eq!(
-            display_name("Razer", "Razer Kraken V4 X", "k"),
-            "Kraken V4 X"
-        );
-        assert_eq!(display_name("razer", "RAZER Kraken", "k"), "Kraken");
-        assert_eq!(display_name("Razer", "Razerblade", "k"), "Razerblade");
-        assert_eq!(display_name("Razer", "Razer", "k"), "Razer");
-        assert_eq!(display_name("", "Kraken", "k"), "Kraken");
-        assert_eq!(display_name("Acme", "", "id-1"), "id-1");
     }
 
     #[test]

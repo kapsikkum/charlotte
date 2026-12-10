@@ -4,10 +4,8 @@
 //! through this type, which owns the live child processes, the current
 //! snapshots, and the persisted configuration.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use charlotte_core::Discovery;
 use charlotte_device_core::{Change, DeviceInfo, SettingCaps, Snapshot};
@@ -16,6 +14,7 @@ use charlotte_module_host::{
     HostError, HostedModule, LoadState, ModuleHandle, ProcessModule, default_paths,
 };
 use charlotte_platform::paths::Paths;
+use charlotte_platform::permissions::{self, HidAccess};
 
 use crate::conflict::{self, RunningApp};
 use crate::export;
@@ -29,74 +28,72 @@ struct Record {
     read_error: Option<String>,
 }
 
-/// How often a visible device is re-read when its module gives no hint.
-pub const DEFAULT_REFRESH: Duration = Duration::from_millis(1500);
-/// Longest wait between reads of a healthy but slow module.
-const MAX_REFRESH: Duration = Duration::from_secs(30);
-/// Longest wait between attempts on a module that keeps failing.
-const MAX_FAILURE_BACKOFF: Duration = Duration::from_secs(60);
-/// A module whose last read took `t` is not read again for `t * SLOW_FACTOR`.
-const SLOW_FACTOR: u32 = 20;
-
-/// When one module may next be read in the background.
-///
-/// A slow module is read less often (so its subprocesses never run back to
-/// back), and a failing one backs off exponentially.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pacer {
-    next: Instant,
-    fails: u32,
+/// Everything the window renders, detached from the live module processes so
+/// it can be built on the worker thread and handed to the UI thread.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub bundle: Bundle,
+    pub config_path: PathBuf,
+    pub config_error: Option<String>,
+    pub paths: Option<Paths>,
+    pub search_paths: Vec<PathBuf>,
+    pub path_errors: Vec<String>,
+    pub blocked: Vec<HidAccess>,
+    /// `permissions::scan` failure, if any; hides no warning behind "readable".
+    pub scan_error: Option<String>,
+    /// Read error per device index, if the module could not be read.
+    pub read_errors: Vec<Option<String>>,
 }
 
-impl Pacer {
-    pub fn new(now: Instant) -> Self {
+impl Default for View {
+    fn default() -> Self {
         Self {
-            next: now,
-            fails: 0,
+            bundle: Bundle::build(Vec::new(), Vec::new()),
+            config_path: PathBuf::from(charlotte_engine::config::FILE_NAME),
+            config_error: None,
+            paths: None,
+            search_paths: Vec::new(),
+            path_errors: Vec::new(),
+            blocked: Vec::new(),
+            scan_error: None,
+            read_errors: Vec::new(),
         }
     }
-
-    pub fn due(&self, now: Instant) -> bool {
-        now >= self.next
-    }
-
-    /// A read finished after `took`; `base` is the module's preferred interval.
-    pub fn succeeded(&mut self, now: Instant, took: Duration, base: Duration) {
-        self.fails = 0;
-        self.next = now + base.max(took * SLOW_FACTOR).min(MAX_REFRESH);
-    }
-
-    pub fn failed(&mut self, now: Instant, base: Duration) {
-        self.fails = (self.fails + 1).min(6);
-        self.next = now + (base * 2u32.pow(self.fails)).min(MAX_FAILURE_BACKOFF);
-    }
 }
 
-/// A background read in progress. The module's process travels to the worker
-/// thread and comes back in the reply, so nothing else can talk to that module
-/// meanwhile (the protocol allows one request at a time).
-struct InFlight {
-    rx: Receiver<ReadReply>,
-}
+impl View {
+    /// Directory modules are installed into, or a relative fallback.
+    pub fn modules_dir(&self) -> PathBuf {
+        self.paths.as_ref().map_or_else(
+            || PathBuf::from("modules"),
+            |paths| paths.modules_dir.clone(),
+        )
+    }
 
-struct ReadReply {
-    module: usize,
-    process: ProcessModule,
-    took: Duration,
-    results: Vec<(usize, Result<Snapshot, String>)>,
-}
+    /// One-line explanation for the access banner, or None when all nodes
+    /// are readable.
+    pub fn access_warning(&self) -> Option<String> {
+        if let Some(error) = &self.scan_error {
+            return Some(format!("Could not check HID access: {error}"));
+        }
+        access_warning(&self.blocked)
+    }
 
-/// What a background read changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refreshed {
-    /// Nothing is being read.
-    Idle,
-    /// A read is still running.
-    Pending,
-    /// A read finished and the values on screen are out of date.
-    Changed,
-    /// A read finished and nothing needed updating.
-    Unchanged,
+    /// Short heading that matches [`View::empty_hint`].
+    pub fn empty_title(&self) -> &'static str {
+        empty_title(&self.bundle.modules)
+    }
+
+    /// Honest hint for the empty device stage or module list.
+    pub fn empty_hint(&self) -> String {
+        empty_hint(
+            &self.bundle.modules,
+            self.paths.as_ref(),
+            &self.search_paths,
+            &self.path_errors,
+            self.scan_error.as_deref(),
+        )
+    }
 }
 
 /// Everything the window needs, owned by the application shell.
@@ -113,9 +110,11 @@ pub struct State {
     hosted: Vec<HostedModule>,
     records: Vec<Record>,
     running: Vec<RunningApp>,
+    /// Supported HID nodes the current user cannot open.
+    blocked: Vec<HidAccess>,
+    /// `permissions::scan` failure from the last reload, if any.
+    scan_error: Option<String>,
     pub bundle: Bundle,
-    refresh: Option<InFlight>,
-    pacers: HashMap<usize, Pacer>,
 }
 
 impl State {
@@ -162,165 +161,36 @@ impl State {
             hosted,
             records: Vec::new(),
             running,
+            blocked: Vec::new(),
+            scan_error: None,
             bundle: Bundle::build(Vec::new(), Vec::new()),
-            refresh: None,
-            pacers: HashMap::new(),
         };
         state.reload();
         state
     }
 
-    /// Preferred time between background reads of `module`: the longest
-    /// `refresh_ms` hint any of its devices declares, else the default.
-    fn refresh_base(&self, module: usize) -> Duration {
-        self.records
-            .iter()
-            .filter(|record| record.module == module)
-            .filter_map(|record| record.info.extra.get("refresh_ms")?.as_u64())
-            .max()
-            .map_or(DEFAULT_REFRESH, Duration::from_millis)
-    }
-
-    /// Start re-reading the device card `device_index` in the background if one
-    /// of its modules is due. At most one read runs at a time, so a slow module
-    /// never queues work; returns whether a read started.
-    pub fn start_refresh(&mut self, device_index: usize, now: Instant) -> bool {
-        if self.refresh.is_some() {
-            return false;
-        }
-        let Some(device) = self.bundle.device(device_index) else {
-            return false;
-        };
-        let mut by_module: BTreeMap<usize, Vec<(usize, String)>> = BTreeMap::new();
-        for &index in &device.records {
-            if let Some(record) = self.records.get(index) {
-                by_module
-                    .entry(record.module)
-                    .or_default()
-                    .push((index, record.info.id.clone()));
-            }
-        }
-        let due = by_module.keys().copied().find(|module| {
-            self.pacers.get(module).is_none_or(|pacer| pacer.due(now))
-                && self
-                    .hosted
-                    .get(*module)
-                    .is_some_and(|hosted| hosted.process.is_some())
-        });
-        let Some(module) = due else {
-            return false;
-        };
-        let devices = by_module.remove(&module).unwrap_or_default();
-        let Some(process) = self.hosted[module].process.take() else {
-            return false;
-        };
-        let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("charlotte-refresh".to_owned())
-            .spawn(move || {
-                let mut process = process;
-                let started = Instant::now();
-                let results = devices
-                    .into_iter()
-                    .map(|(record, id)| {
-                        let read = process
-                            .open(&id)
-                            .and_then(|()| process.read(&id))
-                            .map_err(|error| error.to_string());
-                        (record, read)
-                    })
-                    .collect();
-                let _ = tx.send(ReadReply {
-                    module,
-                    process,
-                    took: started.elapsed(),
-                    results,
-                });
-            });
-        if spawned.is_err() {
-            // The process went with the closure; the module cannot be used.
-            self.hosted[module].state = LoadState::Failed("could not start a read".to_owned());
-            return false;
-        }
-        self.refresh = Some(InFlight { rx });
-        true
-    }
-
-    /// Collect a finished background read, if there is one. With
-    /// `may_apply == false` (the user started editing meanwhile) the values are
-    /// dropped instead of shown; the next read fetches fresh ones.
-    pub fn poll_refresh(&mut self, now: Instant, may_apply: bool) -> Refreshed {
-        let Some(inflight) = &self.refresh else {
-            return Refreshed::Idle;
-        };
-        match inflight.rx.try_recv() {
-            Ok(reply) => {
-                self.refresh = None;
-                self.finish_refresh(reply, now, may_apply)
-            }
-            Err(TryRecvError::Empty) => Refreshed::Pending,
-            Err(TryRecvError::Disconnected) => {
-                // The reader thread died with the module's process.
-                self.refresh = None;
-                Refreshed::Idle
-            }
-        }
-    }
-
-    /// Wait for a background read before talking to a module. Reads are short,
-    /// and a module that hangs is killed by the host's request timeout.
-    fn settle(&mut self) {
-        if let Some(inflight) = self.refresh.take()
-            && let Ok(reply) = inflight.rx.recv()
-        {
-            self.finish_refresh(reply, Instant::now(), true);
-        }
-    }
-
-    fn finish_refresh(&mut self, reply: ReadReply, now: Instant, may_apply: bool) -> Refreshed {
-        let ReadReply {
-            module,
-            process,
-            took,
-            results,
-        } = reply;
-        if let Some(hosted) = self.hosted.get_mut(module) {
-            hosted.process = Some(process);
-        }
-        let base = self.refresh_base(module);
-        let pacer = self.pacers.entry(module).or_insert_with(|| Pacer::new(now));
-        if results.iter().any(|(_, result)| result.is_err()) {
-            pacer.failed(now, base);
-        } else {
-            pacer.succeeded(now, took, base);
-        }
-        if !may_apply {
-            return Refreshed::Unchanged;
-        }
-        let mut changed = false;
-        for (index, result) in results {
-            // A failed read keeps the last good values on screen.
-            let (Some(record), Ok(snapshot)) = (self.records.get_mut(index), result) else {
-                continue;
-            };
-            if record.snapshot != snapshot || record.read_error.is_some() {
-                record.snapshot = snapshot;
-                record.read_error = None;
-                changed = true;
-            }
-        }
-        if changed {
-            self.rebuild();
-            Refreshed::Changed
-        } else {
-            Refreshed::Unchanged
-        }
-    }
-
     /// Re-enumerate every loaded module, re-read every device, rebuild the view.
     pub fn reload(&mut self) {
-        self.settle();
         self.running = conflict::running_apps();
+        match permissions::scan() {
+            Ok(accesses) => {
+                self.scan_error = None;
+                self.blocked = accesses
+                    .into_iter()
+                    .filter(|access| {
+                        !access.accessible
+                            && matches!(
+                                access.vendor,
+                                permissions::LOGITECH_VENDOR | permissions::RAZER_VENDOR
+                            )
+                    })
+                    .collect();
+            }
+            Err(error) => {
+                self.scan_error = Some(error.to_string());
+                self.blocked = Vec::new();
+            }
+        }
         let mut records = Vec::new();
 
         for (module_index, module) in self.hosted.iter_mut().enumerate() {
@@ -341,47 +211,61 @@ impl State {
         self.rebuild();
     }
 
-    /// Apply one setting for one device. Returns a short human note on success
-    /// and an error string on failure; the caller shows either inline.
-    pub fn apply(
+    /// Record index for one device identity (module id + device id), if the
+    /// device is still enumerated.
+    pub fn find_record(&self, module: &str, device_id: &str) -> Option<usize> {
+        self.records.iter().position(|record| {
+            record.info.id == device_id
+                && self
+                    .hosted
+                    .get(record.module)
+                    .is_some_and(|hosted| hosted.id() == module)
+        })
+    }
+
+    /// Apply by device identity + setting key, resolved at process time so a
+    /// reload/reorder between click and apply cannot hit the wrong device.
+    pub fn apply_by_identity(
         &mut self,
-        device_index: usize,
-        setting_index: usize,
+        module: &str,
+        device_id: &str,
+        setting_key: &str,
         raw: &str,
     ) -> Result<String, String> {
-        self.settle();
-        let device = self
-            .bundle
-            .device(device_index)
-            .ok_or_else(|| format!("no device at index {device_index}"))?;
-        let setting_vm = device
+        let Some(record_index) = self.find_record(module, device_id) else {
+            return Err("device changed; setting not applied".to_owned());
+        };
+        if !self.records[record_index]
+            .info
             .settings
-            .get(setting_index)
-            .ok_or_else(|| format!("no setting at index {setting_index}"))?;
-        // Each setting is routed to the unit (and so the module) that declared it.
-        let record_index = setting_vm.record;
-        let key = setting_vm.key.clone();
-        let label = device
-            .settings
-            .get(setting_index)
-            .map(|setting| setting.label.clone())
-            .unwrap_or_else(|| key.clone());
+            .contains_key(setting_key)
+        {
+            return Err("device changed; setting not applied".to_owned());
+        }
+        self.apply_key(record_index, setting_key, raw)
+    }
 
+    fn apply_key(&mut self, record_index: usize, key: &str, raw: &str) -> Result<String, String> {
         let record = self
             .records
             .get(record_index)
-            .ok_or_else(|| format!("device {device_index} is gone"))?;
+            .ok_or_else(|| format!("device at record {record_index} is gone"))?;
         let module_index = record.module;
         let device_id = record.info.id.clone();
         let caps: SettingCaps = record
             .info
             .settings
-            .get(&key)
+            .get(key)
             .cloned()
             .ok_or_else(|| format!("module does not declare `{key}`"))?;
-        let current = record.snapshot.state.get(&key).cloned();
+        let label = if caps.label.is_empty() {
+            caps.kind.as_str().to_owned()
+        } else {
+            caps.label.clone()
+        };
+        let current = record.snapshot.state.get(key).cloned();
 
-        let change = change_for(&caps, &key, raw, current.as_ref())?;
+        let change = change_for(&caps, key, raw, current.as_ref())?;
         let requested = change.value.clone();
 
         let (applied, reread) = {
@@ -413,7 +297,7 @@ impl State {
         let record = self
             .records
             .get_mut(record_index)
-            .ok_or_else(|| format!("device {device_index} is gone"))?;
+            .ok_or_else(|| format!("device at record {record_index} is gone"))?;
         match reread {
             Ok(snapshot) => {
                 record.snapshot = snapshot;
@@ -423,24 +307,16 @@ impl State {
                 if let Some(state) = &applied.state {
                     record.snapshot.state = state.clone();
                 }
-                record.snapshot.state.insert(key, applied.actual.clone());
+                record
+                    .snapshot
+                    .state
+                    .insert(key.to_owned(), applied.actual.clone());
                 record.read_error = Some(error.to_string());
             }
         }
 
         let actual = model::value_text(&applied.actual);
         self.rebuild();
-        // Map settings (button assignments, macros) answer with the whole map,
-        // so judge them by the entries that were changed, not by the dump.
-        if let Some(saved) = model::map_entries_confirmed(&requested, &applied.actual) {
-            return if saved {
-                Ok(format!("{label}: saved and read back from the device"))
-            } else {
-                Err(format!(
-                    "{label}: the device read back something different from what was sent"
-                ))
-            };
-        }
         if applied.actual != requested {
             Ok(format!(
                 "{label}: asked for {}, device reports {actual}",
@@ -453,14 +329,16 @@ impl State {
 
     /// Device read error worth showing on the device page, if any.
     pub fn record_error(&self, device_index: usize) -> Option<String> {
-        let device = self.bundle.device(device_index)?;
-        device
-            .records
-            .iter()
-            .find_map(|record| self.records.get(*record)?.read_error.clone())
+        let record = self.bundle.device(device_index)?.record;
+        self.records.get(record)?.read_error.clone()
     }
 
     /// Change one persisted application setting.
+    ///
+    /// Reserved for the tray/update integration: the settings screen only
+    /// shows controls that actually change behaviour, so this is not exposed
+    /// in the UI yet.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_app_toggle(&mut self, name: &str, value: bool) -> Result<(), String> {
         match name {
             "start_minimized" => self.config.app.start_minimized = value,
@@ -514,46 +392,41 @@ impl State {
         export::write(&dir, &self.config, &devices, now)
     }
 
-    /// Honest hint for the empty device stage or module list.
-    pub fn empty_hint(&self) -> String {
-        if self.bundle.modules.is_empty() {
-            let dir = self.paths.as_ref().map_or_else(
-                || PathBuf::from("modules"),
-                |paths| paths.modules_dir.clone(),
-            );
-            let searched = self
-                .search_paths
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut hint = format!(
-                "No modules found. Drop a module folder into {} and refresh. Searched: {searched}.",
-                dir.display()
-            );
-            if !self.path_errors.is_empty() {
-                hint.push_str(" Cannot read: ");
-                hint.push_str(&self.path_errors.join("; "));
-                hint.push('.');
-            }
-            hint
-        } else if !self.bundle.modules.iter().any(|module| module.ok) {
-            "No module loaded. Open Modules to see the load error, or fix the module folder and refresh."
-                .to_owned()
-        } else {
-            "No supported devices connected. Connect a device, then refresh.".to_owned()
+    /// One-line explanation for the access banner, or None when all nodes
+    /// are readable.
+    pub fn access_warning(&self) -> Option<String> {
+        if let Some(error) = &self.scan_error {
+            return Some(format!("Could not check HID access: {error}"));
         }
+        access_warning(&self.blocked)
     }
 
-    pub fn modules_dir(&self) -> PathBuf {
-        self.paths.as_ref().map_or_else(
-            || PathBuf::from("modules"),
-            |paths| paths.modules_dir.clone(),
+    /// Honest hint for the empty device stage or module list.
+    pub fn empty_hint(&self) -> String {
+        empty_hint(
+            &self.bundle.modules,
+            self.paths.as_ref(),
+            &self.search_paths,
+            &self.path_errors,
+            self.scan_error.as_deref(),
         )
     }
 
-    pub fn search_paths(&self) -> &[PathBuf] {
-        &self.search_paths
+    /// Detached render snapshot for the UI thread.
+    pub fn view(&self) -> View {
+        View {
+            bundle: self.bundle.clone(),
+            config_path: self.config_path.clone(),
+            config_error: self.config_error.clone(),
+            paths: self.paths.clone(),
+            search_paths: self.search_paths.clone(),
+            path_errors: self.path_errors.clone(),
+            blocked: self.blocked.clone(),
+            scan_error: self.scan_error.clone(),
+            read_errors: (0..self.bundle.devices.len())
+                .map(|index| self.record_error(index))
+                .collect(),
+        }
     }
 
     fn rebuild(&mut self) {
@@ -569,6 +442,13 @@ impl State {
                 info: record.info.clone(),
                 snapshot: record.snapshot.clone(),
                 conflict: conflict::conflict_for(&record.info.vendor, &self.running),
+                wireframe: self.hosted.get(record.module).and_then(|module| {
+                    record
+                        .info
+                        .wireframe
+                        .as_deref()
+                        .and_then(|declared| resolve_wireframe(&module.module.dir, declared))
+                }),
             });
         }
 
@@ -622,6 +502,21 @@ fn enumerate_records(
     Ok(records)
 }
 
+/// Resolve a module-declared wireframe against the module's own directory.
+/// Inline SVG markup is not a file and is left to the generic stage art.
+fn resolve_wireframe(base: &Path, declared: &str) -> Option<PathBuf> {
+    if declared.trim_start().starts_with('<') {
+        return None;
+    }
+    let path = Path::new(declared);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        base.join(path)
+    };
+    path.is_file().then_some(path)
+}
+
 fn unreadable_paths(paths: &[PathBuf]) -> Vec<String> {
     let mut errors = Vec::new();
     for path in paths {
@@ -633,6 +528,91 @@ fn unreadable_paths(paths: &[PathBuf]) -> Vec<String> {
         }
     }
     errors
+}
+
+fn empty_title(modules: &[ModuleVm]) -> &'static str {
+    if modules.is_empty() {
+        "No modules found"
+    } else if !modules.iter().any(|module| module.ok) {
+        "No module loaded"
+    } else {
+        "No supported devices connected"
+    }
+}
+
+fn empty_hint(
+    modules: &[ModuleVm],
+    paths: Option<&Paths>,
+    search_paths: &[PathBuf],
+    path_errors: &[String],
+    scan_error: Option<&str>,
+) -> String {
+    let mut hint = if modules.is_empty() {
+        let dir = paths.map_or_else(
+            || PathBuf::from("modules"),
+            |paths| paths.modules_dir.clone(),
+        );
+        let searched = search_paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut hint = format!(
+            "No modules found. Drop a module folder into {} and refresh. Searched: {searched}.",
+            dir.display()
+        );
+        if !path_errors.is_empty() {
+            hint.push_str(" Cannot read: ");
+            hint.push_str(&path_errors.join("; "));
+            hint.push('.');
+        }
+        hint
+    } else if !modules.iter().any(|module| module.ok) {
+        "No module loaded. Open Modules to see the load error, or fix the module folder and refresh."
+            .to_owned()
+    } else {
+        "No supported devices connected. Connect a device, then refresh.".to_owned()
+    };
+    if let Some(error) = scan_error {
+        hint.push_str(&format!(" Could not check HID access: {error}."));
+    }
+    hint
+}
+
+fn access_warning(blocked: &[HidAccess]) -> Option<String> {
+    if blocked.is_empty() {
+        return None;
+    }
+    let names = blocked
+        .iter()
+        .map(|access| {
+            let raw = access.name.trim();
+            let mut words = raw.split_whitespace();
+            let first = words.next().unwrap_or("");
+            let second = words.next();
+            let name = if raw.is_empty() {
+                "HID device".to_owned()
+            } else if second.is_some_and(|second| second.eq_ignore_ascii_case(first)) {
+                // Kernel names often repeat the vendor: "Logitech Logitech G933".
+                let rest = words.collect::<Vec<_>>().join(" ");
+                if rest.is_empty() {
+                    first.to_owned()
+                } else {
+                    format!("{first} {rest}")
+                }
+            } else {
+                raw.to_owned()
+            };
+            format!(
+                "{name} ({:04x}:{:04x}, {})",
+                access.vendor, access.product, access.node
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "{names} cannot be opened. Grant HID access, then rescan."
+    ))
 }
 
 #[cfg(test)]
@@ -735,6 +715,7 @@ mod tests {
         let hint = state.empty_hint();
         assert!(hint.contains(&paths.modules_dir.display().to_string()));
         assert!(hint.contains("Searched"));
+        assert_eq!(state.view().empty_title(), "No modules found");
     }
 
     #[test]
@@ -743,8 +724,10 @@ mod tests {
         let paths = paths_under(dir.path());
         let discovery = empty_discovery(dir.path());
         let mut state = State::load_with(&discovery, Some(paths));
-        let error = state.apply(0, 0, "50").unwrap_err();
-        assert!(error.contains("no device"), "{error}");
+        let error = state
+            .apply_by_identity("mock", "missing-device", "pointer.dpi", "50")
+            .unwrap_err();
+        assert!(error.contains("device changed"), "{error}");
     }
 
     #[test]
@@ -762,6 +745,71 @@ mod tests {
     }
 
     #[test]
+    fn module_wireframes_resolve_inside_the_module_directory() {
+        let dir = TempDir::new("wireframe");
+        let art = dir.path().join("wireframes/device.svg");
+        std::fs::create_dir_all(art.parent().unwrap()).unwrap();
+        std::fs::write(&art, "<svg/>").unwrap();
+        assert_eq!(
+            resolve_wireframe(dir.path(), "wireframes/device.svg"),
+            Some(art)
+        );
+        assert_eq!(
+            resolve_wireframe(dir.path(), "wireframes/missing.svg"),
+            None
+        );
+        assert_eq!(resolve_wireframe(dir.path(), "<svg/>"), None);
+    }
+
+    #[test]
+    fn access_warning_names_blocked_nodes_once() {
+        let view = View {
+            blocked: vec![HidAccess {
+                node: "/dev/hidraw4".to_owned(),
+                vendor: 0x046d,
+                product: 0x0a5b,
+                name: "Logitech Logitech G933 Gaming Wireless Headset".to_owned(),
+                accessible: false,
+                error: Some("permission denied".to_owned()),
+            }],
+            ..View::default()
+        };
+        let warning = view.access_warning().expect("blocked node warning");
+        assert!(
+            warning.starts_with("Logitech G933 Gaming Wireless Headset (046d:0a5b, /dev/hidraw4)"),
+            "{warning}"
+        );
+        assert!(!warning.contains("Logitech Logitech"), "{warning}");
+    }
+
+    #[test]
+    fn apply_by_identity_without_device_is_an_honest_error() {
+        let dir = TempDir::new("identity");
+        let paths = paths_under(dir.path());
+        let discovery = empty_discovery(dir.path());
+        let mut state = State::load_with(&discovery, Some(paths));
+        assert_eq!(state.find_record("mock", "nope"), None);
+        let error = state
+            .apply_by_identity("mock", "nope", "sync", "true")
+            .unwrap_err();
+        assert_eq!(error, "device changed; setting not applied");
+    }
+
+    #[test]
+    fn scan_error_surfaces_in_warning_and_empty_hint() {
+        let view = View {
+            scan_error: Some("boom".to_owned()),
+            ..View::default()
+        };
+        let warning = view.access_warning().expect("scan error warning");
+        assert!(
+            warning.contains("Could not check HID access: boom"),
+            "{warning}"
+        );
+        assert!(view.empty_hint().contains("boom"), "{}", view.empty_hint());
+    }
+
+    #[test]
     fn forged_paths_are_used_by_the_platform_crate() {
         let dir = TempDir::new("paths");
         let paths = paths_under(dir.path());
@@ -775,46 +823,5 @@ mod tests {
             .config_dir,
             dir.path().join(".config/charlotte")
         );
-    }
-
-    #[test]
-    fn pacer_is_due_immediately_then_waits_the_base_interval() {
-        let t0 = Instant::now();
-        let mut pacer = Pacer::new(t0);
-        assert!(pacer.due(t0));
-        pacer.succeeded(t0, Duration::from_millis(5), DEFAULT_REFRESH);
-        assert!(!pacer.due(t0 + Duration::from_millis(1499)));
-        assert!(pacer.due(t0 + DEFAULT_REFRESH));
-    }
-
-    #[test]
-    fn pacer_slows_down_for_slow_modules_but_caps_the_wait() {
-        let t0 = Instant::now();
-        let mut pacer = Pacer::new(t0);
-        // A 300 ms read is not repeated for 6 s.
-        pacer.succeeded(t0, Duration::from_millis(300), DEFAULT_REFRESH);
-        assert!(!pacer.due(t0 + Duration::from_millis(5999)));
-        assert!(pacer.due(t0 + Duration::from_secs(6)));
-        // A very slow one is capped.
-        pacer.succeeded(t0, Duration::from_secs(4), DEFAULT_REFRESH);
-        assert!(pacer.due(t0 + MAX_REFRESH));
-    }
-
-    #[test]
-    fn pacer_backs_off_on_failure_and_recovers_on_success() {
-        let t0 = Instant::now();
-        let mut pacer = Pacer::new(t0);
-        pacer.failed(t0, DEFAULT_REFRESH);
-        let first = pacer.next - t0;
-        pacer.failed(t0, DEFAULT_REFRESH);
-        let second = pacer.next - t0;
-        assert!(second > first);
-        for _ in 0..20 {
-            pacer.failed(t0, DEFAULT_REFRESH);
-        }
-        assert!(pacer.next - t0 <= MAX_FAILURE_BACKOFF);
-        pacer.succeeded(t0, Duration::from_millis(1), DEFAULT_REFRESH);
-        assert_eq!(pacer.fails, 0);
-        assert_eq!(pacer.next - t0, DEFAULT_REFRESH);
     }
 }

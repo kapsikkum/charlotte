@@ -1,9 +1,10 @@
 //! Conversion from the pure Rust view model to Slint model types.
 
 use crate::model::{BlockVm, DeviceClass, DeviceVm, ModuleVm, ZoneVm};
-use crate::state::State;
+use crate::state::View;
 use crate::{
-    AppWindow, UiBlock, UiCell, UiCellRow, UiModule, UiPanel, UiRailDevice, UiStageDevice, UiZone,
+    AppWindow, UiBlock, UiButton, UiCell, UiCellRow, UiModule, UiPanel, UiRailDevice,
+    UiStageDevice, UiZone,
 };
 
 const BLOCK_CHIPS: i32 = 0;
@@ -14,9 +15,10 @@ const BLOCK_READOUT: i32 = 4;
 const BLOCK_TOGGLE: i32 = 5;
 const BLOCK_COLOR: i32 = 6;
 const BLOCK_ACTION: i32 = 7;
-const BLOCK_TEXT: i32 = 8;
-const BLOCK_PICK: i32 = 9;
-const BLOCK_MACRO: i32 = 10;
+const BLOCK_BUTTONS: i32 = 8;
+const BLOCK_TEXT: i32 = 9;
+const BLOCK_PICK: i32 = 10;
+const BLOCK_MACRO: i32 = 11;
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
     slint::ModelRc::new(slint::VecModel::from(items))
@@ -37,24 +39,22 @@ fn glyph(class: DeviceClass) -> i32 {
     class.glyph()
 }
 
-/// Unit text that follows the number in a slider's display string ("%" or
-/// " dB"), empty when there is none. The slider row re-formats its live value
-/// as `<number><suffix>` while the thumb is dragged.
-fn slider_suffix(display: &str, value: i32) -> String {
-    display
-        .strip_prefix(&value.to_string())
-        .unwrap_or_default()
-        .to_owned()
-}
-
 pub fn stage_devices(devices: &[DeviceVm]) -> Vec<UiStageDevice> {
     devices
         .iter()
-        .map(|device| UiStageDevice {
-            index: device.index as i32,
-            name: device.name.clone().into(),
-            meta: device.summary.clone().into(),
-            art: device.wireframe.art(),
+        .map(|device| {
+            let image = device
+                .wireframe_image
+                .as_ref()
+                .and_then(|path| slint::Image::load_from_path(path).ok());
+            UiStageDevice {
+                index: device.index as i32,
+                name: device.name.clone().into(),
+                meta: device.summary.clone().into(),
+                art: device.wireframe.art(),
+                has_image: image.is_some(),
+                image: image.unwrap_or_default(),
+            }
         })
         .collect()
 }
@@ -142,15 +142,17 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
         enabled: false,
         min: 0,
         max: 0,
+        step: 1,
         selected: 0,
-        opt0: "".into(),
-        opt1: "".into(),
-        opt2: "".into(),
-        opt3: "".into(),
-        opt4: "".into(),
+        options: Default::default(),
+        longest: 0,
         count: 0,
         setting: -1,
         swatch: slint::Color::from_argb_u8(0, 0, 0, 0),
+        rows: Default::default(),
+        zones: Default::default(),
+        buttons: Default::default(),
+        key: "".into(),
     };
     match block {
         BlockVm::Chips {
@@ -167,35 +169,34 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
                 *selected as i32
             };
             out.setting = *setting as i32;
-            let slots = [
-                &mut out.opt0,
-                &mut out.opt1,
-                &mut out.opt2,
-                &mut out.opt3,
-                &mut out.opt4,
-            ];
-            for (slot, option) in slots.into_iter().zip(options.iter()) {
-                *slot = option.clone().into();
-            }
-            out.count = options.len().min(5) as i32;
+            let options: Vec<slint::SharedString> = options
+                .iter()
+                .map(|option| option.as_str().into())
+                .collect();
+            out.longest = options
+                .iter()
+                .map(|option| option.chars().count())
+                .max()
+                .unwrap_or(0) as i32;
+            out.count = options.len() as i32;
+            out.options = model(options);
         }
         BlockVm::Slider {
             label,
             value,
             min,
             max,
+            step,
             display,
             setting,
         } => {
             out.kind = BLOCK_SLIDER;
             out.label = label.clone().into();
             out.value = display.clone().into();
-            // The unit text after the number, so the row can format the live
-            // (dragged) value itself.
-            out.opt0 = slider_suffix(display, *value).into();
             out.numeric = *value;
             out.min = *min;
             out.max = *max;
+            out.step = *step;
             out.setting = *setting as i32;
         }
         BlockVm::Toggle { label, on, setting } => {
@@ -204,13 +205,47 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
             out.enabled = *on;
             out.setting = *setting as i32;
         }
-        BlockVm::Matrix { setting, .. } => {
+        BlockVm::Matrix {
+            rows,
+            cols,
+            colors,
+            setting,
+        } => {
             out.kind = BLOCK_MATRIX;
             out.setting = *setting as i32;
+            let cols = *cols;
+            let rows: Vec<UiCellRow> = (0..*rows)
+                .map(|row| {
+                    let cells: Vec<UiCell> = (0..cols)
+                        .map(|col| {
+                            let index = row as usize * cols as usize + col as usize;
+                            let lit = colors.get(index).cloned().flatten();
+                            UiCell {
+                                row: row as i32,
+                                col: col as i32,
+                                on: lit.is_some(),
+                                fill: lit
+                                    .as_deref()
+                                    .map(color)
+                                    .unwrap_or_else(|| slint::Color::from_argb_u8(0, 0, 0, 0)),
+                            }
+                        })
+                        .collect();
+                    UiCellRow {
+                        cells: model(cells),
+                    }
+                })
+                .collect();
+            out.rows = model(rows);
         }
-        BlockVm::Zones { setting, .. } => {
+        BlockVm::Zones { zones, setting } => {
             out.kind = BLOCK_ZONES;
             out.setting = *setting as i32;
+            let zones: Vec<UiZone> = zones
+                .iter()
+                .map(|zone| convert_zone(panel, *setting as i32, zone))
+                .collect();
+            out.zones = model(zones);
         }
         BlockVm::Color {
             label,
@@ -228,6 +263,19 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
             out.label = label.clone().into();
             out.setting = *setting as i32;
         }
+        BlockVm::Buttons { buttons, setting } => {
+            out.kind = BLOCK_BUTTONS;
+            out.setting = *setting as i32;
+            let buttons: Vec<UiButton> = buttons
+                .iter()
+                .map(|button| UiButton {
+                    id: button.id.clone().into(),
+                    label: button.label.clone().into(),
+                    action: button.action.clone().into(),
+                })
+                .collect();
+            out.buttons = model(buttons);
+        }
         BlockVm::Text {
             label,
             value,
@@ -237,7 +285,7 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
             out.kind = BLOCK_TEXT;
             out.label = label.clone().into();
             out.value = value.clone().into();
-            out.opt0 = key.clone().into();
+            out.key = key.clone().into();
             out.setting = *setting as i32;
         }
         BlockVm::ActionPick {
@@ -250,7 +298,7 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
             out.kind = BLOCK_PICK;
             out.label = label.clone().into();
             out.value = current_label.clone().into();
-            out.opt0 = key.clone().into();
+            out.key = key.clone().into();
             out.setting = *setting as i32;
         }
         BlockVm::MacroSlot {
@@ -263,29 +311,13 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
             out.kind = BLOCK_MACRO;
             out.label = label.clone().into();
             out.value = summary.clone().into();
-            out.opt0 = key.clone().into();
+            out.key = key.clone().into();
             out.setting = *setting as i32;
         }
         BlockVm::Readout { label, value } => {
             out.kind = BLOCK_READOUT;
             out.label = label.clone().into();
             out.value = value.clone().into();
-        }
-    }
-    out
-}
-
-pub fn zones(device: &DeviceVm) -> Vec<UiZone> {
-    let mut out = Vec::new();
-    for (panel_index, panel) in device.panels.iter().enumerate() {
-        for block in &panel.blocks {
-            if let BlockVm::Zones { zones, setting } = block {
-                out.extend(
-                    zones
-                        .iter()
-                        .map(|zone| convert_zone(panel_index as i32, *setting as i32, zone)),
-                );
-            }
         }
     }
     out
@@ -302,38 +334,6 @@ fn convert_zone(panel: i32, setting: i32, zone: &ZoneVm) -> UiZone {
         mode: i32::from(zone.mode),
         setting,
     }
-}
-
-/// Matrix cells grouped into rows so Slint can render a layout of any size.
-pub fn cell_rows(device: &DeviceVm) -> Vec<UiCellRow> {
-    let mut out = Vec::new();
-    for panel in &device.panels {
-        for block in &panel.blocks {
-            if let BlockVm::Matrix {
-                rows,
-                cols,
-                lit,
-                setting: _,
-            } = block
-            {
-                for row in 0..*rows {
-                    let mut cells = Vec::with_capacity(*cols as usize);
-                    for col in 0..*cols {
-                        let index = row as usize * *cols as usize + col as usize;
-                        cells.push(UiCell {
-                            row: row as i32,
-                            col: col as i32,
-                            on: lit.get(index).copied().unwrap_or(false),
-                        });
-                    }
-                    out.push(UiCellRow {
-                        cells: model(cells),
-                    });
-                }
-            }
-        }
-    }
-    out
 }
 
 pub fn modules(modules: &[ModuleVm]) -> Vec<UiModule> {
@@ -367,13 +367,12 @@ pub fn apply_device(
         ui.set_device_name("".into());
         ui.set_device_meta("".into());
         ui.set_device_pill("".into());
+        ui.set_device_pill_ok(true);
         ui.set_device_conflict("".into());
         ui.set_device_note("".into());
         ui.set_device_error("".into());
         ui.set_panels(model(Vec::new()));
         ui.set_blocks(model(Vec::new()));
-        ui.set_zones(model(Vec::new()));
-        ui.set_cell_rows(model(Vec::new()));
         return;
     };
 
@@ -389,7 +388,12 @@ pub fn apply_device(
         meta.push_str(&format!(" · {battery}%"));
     }
     ui.set_device_meta(meta.into());
-    ui.set_device_pill("Connected".into());
+    ui.set_device_pill(if error.is_some() {
+        "Read error".into()
+    } else {
+        "Connected".into()
+    });
+    ui.set_device_pill_ok(error.is_none());
     ui.set_device_conflict(device.conflict.clone().unwrap_or_default().into());
     ui.set_device_note(note.unwrap_or("").into());
     ui.set_device_error(error.unwrap_or("").into());
@@ -397,81 +401,44 @@ pub fn apply_device(
     ui.set_device_index(device.index as i32);
     ui.set_panels(model(panels(device)));
     ui.set_blocks(model(blocks(device)));
-    ui.set_zones(model(zones(device)));
-    ui.set_cell_rows(model(cell_rows(device)));
-}
-
-/// Refresh the visible device's values after a background read. Keeps the
-/// inline note the user last saw; the error line follows the latest read.
-pub fn refresh_device(ui: &AppWindow, device: Option<&DeviceVm>, error: Option<&str>) {
-    let note = ui.get_device_note().to_string();
-    let note = (!note.is_empty()).then_some(note);
-    apply_device(ui, device, error, note.as_deref());
-}
-
-/// True while the user is in the middle of editing something, so a refresh
-/// would fight them.
-pub fn user_busy(ui: &AppWindow) -> bool {
-    use slint::ComponentHandle;
-    ui.global::<crate::Activity>().get_dragging()
-        || ui.global::<crate::Activity>().get_typing()
-        || ui.global::<crate::MacroEd>().get_open()
-        || ui.global::<crate::PickerState>().get_open()
 }
 
 /// Install device, rail, module and empty-state models.
-pub fn apply_bundle(ui: &AppWindow, state: &State) {
-    let bundle = &state.bundle;
+pub fn apply_bundle(ui: &AppWindow, view: &View) {
+    let bundle = &view.bundle;
     ui.set_stage_devices(model(stage_devices(&bundle.devices)));
     ui.set_rail_devices(model(rail_devices(&bundle.devices)));
     ui.set_modules(model(modules(&bundle.modules)));
     ui.set_module_status(bundle.status.clone().into());
     ui.set_empty_state(bundle.is_empty());
-    ui.set_empty_hint(state.empty_hint().into());
+    ui.set_empty_hint(view.empty_hint().into());
+    ui.set_empty_title(view.empty_title().into());
+    let warning = view.access_warning();
+    ui.set_has_access_warning(warning.is_some());
+    ui.set_access_warning(warning.unwrap_or_default().into());
     if bundle.is_empty() {
         ui.set_device_index(-1);
     }
 }
 
-/// Bind the persisted application toggles.
-pub fn apply_settings(ui: &AppWindow, state: &State) {
-    ui.set_start_minimized(state.config.app.start_minimized);
-    ui.set_close_to_tray(state.config.app.close_to_tray);
-    ui.set_check_module_updates(state.config.app.check_module_updates);
-    ui.set_module_auto_update(state.config.app.module_auto_update);
-    ui.set_settings_config_path(state.config_path.display().to_string().into());
+/// Bind the persisted application state the settings screen shows.
+pub fn apply_settings(ui: &AppWindow, view: &View) {
+    ui.set_settings_config_path(view.config_path.display().to_string().into());
 }
 
 /// Real version, paths, and build target for the About screen.
-pub fn apply_about(ui: &AppWindow, state: &State) {
+pub fn apply_about(ui: &AppWindow, view: &View) {
     ui.set_about_version(env!("CARGO_PKG_VERSION").into());
-    ui.set_about_config(state.config_path.display().to_string().into());
-    ui.set_about_modules(state.modules_dir().display().to_string().into());
+    ui.set_about_config(view.config_path.display().to_string().into());
+    ui.set_about_modules(view.modules_dir().display().to_string().into());
     ui.set_about_build(format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH).into());
 }
 
 /// One-time installation of every model and static value.
-pub fn install(ui: &AppWindow, state: &State) {
-    install_slider_entry(ui);
-    apply_bundle(ui, state);
-    apply_settings(ui, state);
-    apply_about(ui, state);
-}
-
-/// Wire the slider rows' typed-number checks to the shared parser.
-fn install_slider_entry(ui: &AppWindow) {
-    use crate::model::parse_slider_entry;
-    use slint::ComponentHandle;
-    let entry = ui.global::<crate::SliderEntry>();
-    entry.on_problem(|text, min, max, suffix| {
-        parse_slider_entry(text.as_str(), min, max, suffix.as_str())
-            .err()
-            .unwrap_or_default()
-            .into()
-    });
-    entry.on_number(|text, min, max, suffix| {
-        parse_slider_entry(text.as_str(), min, max, suffix.as_str()).unwrap_or(min)
-    });
+pub fn install(ui: &AppWindow, view: &View) {
+    apply_bundle(ui, view);
+    apply_settings(ui, view);
+    apply_about(ui, view);
 }
 
 #[cfg(test)]
@@ -481,17 +448,6 @@ mod tests {
     use charlotte_device_core::{
         ButtonCaps, DeviceInfo, Extra, Panel, SettingCaps, SettingKind, Snapshot, Transport, Value,
     };
-
-    #[test]
-    fn slider_suffix_is_the_unit_after_the_number() {
-        assert_eq!(slider_suffix("70%", 70), "%");
-        assert_eq!(slider_suffix("3200 dpi", 3200), " dpi");
-        assert_eq!(slider_suffix("-3 dB", -3), " dB");
-        assert_eq!(slider_suffix("42", 42), "");
-        // A display string that does not start with the number yields no suffix
-        // rather than garbage.
-        assert_eq!(slider_suffix("n/a", 5), "");
-    }
 
     fn info(panels: Vec<Panel>, settings: Vec<(&str, SettingCaps)>) -> DeviceInfo {
         DeviceInfo {
@@ -575,6 +531,7 @@ mod tests {
                 extra: Extra::new(),
             },
             conflict: None,
+            wireframe: None,
         };
         Bundle::build(Vec::new(), vec![input])
     }
@@ -601,7 +558,7 @@ mod tests {
         assert_eq!(blocks.len(), 3);
         for block in &blocks {
             assert!((0..device.panels.len() as i32).contains(&block.panel));
-            assert!((BLOCK_CHIPS..=BLOCK_ACTION).contains(&block.kind));
+            assert!((BLOCK_CHIPS..=BLOCK_BUTTONS).contains(&block.kind));
         }
         assert_eq!(blocks[0].kind, BLOCK_SLIDER);
         assert_eq!(blocks[0].setting, 0);
@@ -611,10 +568,16 @@ mod tests {
     #[test]
     fn matrix_is_grouped_into_actual_rows() {
         let bundle = bundle();
-        let rows = cell_rows(&bundle.devices[0]);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(slint::Model::row_count(&rows[0].cells), 3);
-        assert!(slint::Model::row_data(&rows[0].cells, 0).unwrap().on);
+        let blocks = blocks(&bundle.devices[0]);
+        let matrix = &blocks[1];
+        assert_eq!(matrix.kind, BLOCK_MATRIX);
+        let rows = &matrix.rows;
+        assert_eq!(slint::Model::row_count(rows), 2);
+        let first = slint::Model::row_data(rows, 0).unwrap();
+        assert_eq!(slint::Model::row_count(&first.cells), 3);
+        let cell = slint::Model::row_data(&first.cells, 0).unwrap();
+        assert!(cell.on);
+        assert_eq!(cell.fill, slint::Color::from_rgb_u8(0xFF, 0x88, 0x00));
     }
 
     #[test]
@@ -636,6 +599,95 @@ mod tests {
         let bundle = bundle();
         let rows = modules(&bundle.modules);
         assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn enum_options_beyond_five_are_kept() {
+        let block = BlockVm::Chips {
+            label: "Rate".to_owned(),
+            options: (0..6).map(|index| format!("option {index}")).collect(),
+            selected: 5,
+            setting: 3,
+        };
+        let converted = convert_block(0, &block);
+        assert_eq!(converted.kind, BLOCK_CHIPS);
+        assert_eq!(converted.count, 6);
+        assert_eq!(converted.selected, 5);
+        assert_eq!(slint::Model::row_count(&converted.options), 6);
+        assert_eq!(
+            slint::Model::row_data(&converted.options, 5)
+                .unwrap()
+                .as_str(),
+            "option 5"
+        );
+    }
+
+    #[test]
+    fn each_matrix_block_owns_its_cells() {
+        let first = convert_block(
+            0,
+            &BlockVm::Matrix {
+                rows: 1,
+                cols: 2,
+                colors: vec![Some("#ff0000".to_owned()), None],
+                setting: 0,
+            },
+        );
+        let second = convert_block(
+            0,
+            &BlockVm::Matrix {
+                rows: 1,
+                cols: 2,
+                colors: vec![None, Some("#00ff00".to_owned())],
+                setting: 1,
+            },
+        );
+        let row = |block: &UiBlock| slint::Model::row_data(&block.rows, 0).unwrap();
+        let first = row(&first);
+        let second = row(&second);
+        let cell = |row: &UiCellRow, index| slint::Model::row_data(&row.cells, index).unwrap();
+        assert!(cell(&first, 0).on);
+        assert!(!cell(&first, 1).on);
+        assert!(!cell(&second, 0).on);
+        assert!(cell(&second, 1).on);
+    }
+
+    #[test]
+    fn each_zones_block_owns_its_zones() {
+        let zone = |id: &str| ZoneVm {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            color: "#ff0000".to_owned(),
+            effect: "Fixed · #ff0000".to_owned(),
+            mode: 1,
+        };
+        let first = convert_block(
+            0,
+            &BlockVm::Zones {
+                zones: vec![zone("logo")],
+                setting: 0,
+            },
+        );
+        let second = convert_block(
+            0,
+            &BlockVm::Zones {
+                zones: vec![zone("wheel")],
+                setting: 1,
+            },
+        );
+        assert_eq!(slint::Model::row_count(&first.zones), 1);
+        assert_eq!(slint::Model::row_count(&second.zones), 1);
+        assert_eq!(
+            slint::Model::row_data(&first.zones, 0).unwrap().id.as_str(),
+            "logo"
+        );
+        assert_eq!(
+            slint::Model::row_data(&second.zones, 0)
+                .unwrap()
+                .id
+                .as_str(),
+            "wheel"
+        );
     }
 
     #[test]
