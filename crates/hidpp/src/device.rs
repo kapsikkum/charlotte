@@ -4,7 +4,7 @@
 //! access goes through `IRoot.getFeature` (feature `0x0000`, function `0`) once;
 //! the resulting feature index is cached for the life of the handle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use charlotte_codecs::hidpp::{DEVICE_INDEX_RECEIVER, Report};
@@ -12,6 +12,7 @@ use charlotte_codecs::hidpp::{DEVICE_INDEX_RECEIVER, Report};
 use crate::HidppError;
 use crate::HidppTransport;
 use crate::features;
+use crate::notifications::{self, Notification};
 
 /// Feature id of `IRoot`.
 pub const FEATURE_ROOT: u16 = 0x0000;
@@ -25,6 +26,12 @@ pub const PING_TIMEOUT_MS: i32 = 250;
 /// Most unrelated frames one request skips before giving up, so a flood of
 /// traffic from another program cannot keep a call spinning.
 const MAX_SKIPPED_FRAMES: usize = 64;
+
+/// Most notifications stashed while a request is in flight. Notifications
+/// arriving between requests are read straight from the transport; this only
+/// bounds the queue for frames interleaved with a reply. Excess frames are
+/// dropped rather than queued without limit.
+const MAX_PENDING_NOTIFICATIONS: usize = 32;
 
 /// One resolved HID++ 2.0 feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +52,9 @@ pub struct Device<T: HidppTransport> {
     features: BTreeMap<u16, Option<FeatureInfo>>,
     software_id: u8,
     timeout_ms: i32,
+    /// Raw notification frames seen while waiting for a reply, drained by
+    /// [`Device::next_notification`] before it reads the transport again.
+    pending: VecDeque<Vec<u8>>,
 }
 
 impl<T: HidppTransport> Device<T> {
@@ -83,6 +93,7 @@ impl<T: HidppTransport> Device<T> {
             features: BTreeMap::new(),
             software_id: 1,
             timeout_ms: FEATURE_TIMEOUT_MS,
+            pending: VecDeque::new(),
         }
     }
 
@@ -188,7 +199,9 @@ impl<T: HidppTransport> Device<T> {
     /// after a write can be a notification, a late reply to an earlier request,
     /// or another program's answer. A frame only counts when `is_reply`
     /// accepts it; everything else is skipped and reading continues until the
-    /// timeout. If nothing matching arrives, the error is `mismatch` when some
+    /// timeout. Notification frames (software ID 0) are stashed for
+    /// [`Device::next_notification`] rather than discarded. If nothing
+    /// matching arrives, the error is `mismatch` when some
     /// frame for this device was skipped, [`HidppError::Short`] when one did not
     /// parse, and [`HidppError::NoReply`] otherwise.
     fn exchange(
@@ -206,6 +219,15 @@ impl<T: HidppTransport> Device<T> {
                 Err(_) => fallback = HidppError::Short,
                 Ok(frame) if frame.device_index() != self.index => {}
                 Ok(frame) if is_reply(&frame) => return Ok(frame),
+                Ok(frame) if frame.software_id() == 0 && !frame.is_error_reply() => {
+                    // A notification (software ID 0) interleaved with our
+                    // reply: stash it for `next_notification` instead of
+                    // dropping it with the other skipped traffic.
+                    if self.pending.len() < MAX_PENDING_NOTIFICATIONS {
+                        self.pending.push_back(raw.clone());
+                    }
+                    fallback = mismatch.clone();
+                }
                 Ok(_) => fallback = mismatch.clone(),
             }
             let remaining = deadline
@@ -232,6 +254,92 @@ impl<T: HidppTransport> Device<T> {
     ) -> Result<Vec<u8>, HidppError> {
         let feature = self.feature(feature_id).ok_or(HidppError::Unsupported)?;
         self.call_index(feature.index, function, params)
+    }
+
+    /// Wait up to `timeout_ms` for one unsolicited notification.
+    ///
+    /// Frames stashed during earlier requests are drained first without
+    /// touching the transport. Otherwise reports are read with
+    /// [`HidppTransport::next_report`] until a decodable notification for this
+    /// device arrives; replies, error frames, other devices' traffic and
+    /// unknown notifications are skipped. `timeout_ms = 0` polls once (plus
+    /// any stashed frames). Returns `Ok(None)` on timeout; transport errors
+    /// other than a timeout propagate.
+    pub fn next_notification(
+        &mut self,
+        timeout_ms: i32,
+    ) -> Result<Option<Notification>, HidppError> {
+        let timeout_ms = timeout_ms.max(0);
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+        let mut skipped = 0usize;
+        let mut transport_reads = 0usize;
+
+        loop {
+            if let Some(raw) = self.pending.pop_front() {
+                if let Ok(frame) = Report::parse(&raw)
+                    && let Some(notification) = self.classify_frame(&frame)
+                {
+                    return Ok(Some(notification));
+                }
+                continue;
+            }
+            if timeout_ms == 0 && transport_reads >= 1 {
+                return Ok(None);
+            }
+            if skipped >= MAX_SKIPPED_FRAMES {
+                return Ok(None);
+            }
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32;
+            transport_reads += 1;
+            match self.transport.next_report(self.index, remaining) {
+                Ok(raw) => {
+                    skipped += 1;
+                    if let Ok(frame) = Report::parse(&raw)
+                        && let Some(notification) = self.classify_frame(&frame)
+                    {
+                        return Ok(Some(notification));
+                    }
+                }
+                Err(HidppError::NoReply) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// Map a notification frame to a decoded [`Notification`], or `None`
+    /// when it is not one for this device. Only software-ID-0 reports are
+    /// notifications; everything else is a reply or another program's traffic.
+    fn classify_frame(&mut self, frame: &Report) -> Option<Notification> {
+        if frame.device_index() != self.index || frame.software_id() != 0 || frame.is_error_reply()
+        {
+            return None;
+        }
+        let feature_id = self.feature_id_for_index(frame.feature_index())?;
+        notifications::classify(feature_id, frame.function_id(), frame.params())
+    }
+
+    /// Reverse lookup of a feature index, resolving the notification-capable
+    /// features on first use so their indexes are known. Absence is cached
+    /// like every other feature resolution.
+    fn feature_id_for_index(&mut self, index: u8) -> Option<u16> {
+        let cached = |features: &BTreeMap<u16, Option<FeatureInfo>>| {
+            features
+                .iter()
+                .find_map(|(id, info)| info.filter(|info| info.index == index).map(|_| *id))
+        };
+        if let Some(id) = cached(&self.features) {
+            return Some(id);
+        }
+        for id in notifications::NOTIFICATION_FEATURES {
+            self.feature(id);
+        }
+        cached(&self.features)
     }
 
     fn next_software_id(&mut self) -> u8 {
@@ -299,6 +407,19 @@ impl<T: HidppTransport> Device<T> {
         effect: &features::lighting::LedEffect,
     ) -> Result<features::lighting::LedEffect, HidppError> {
         features::lighting::set(self, zone, effect)
+    }
+
+    /// Probed per-key colours (`0x8080`).
+    pub fn per_key(&mut self) -> Result<features::perkey::PerKeyState, HidppError> {
+        features::perkey::read(self)
+    }
+
+    /// Stage per-key colours, flush, and return the colours read back.
+    pub fn set_per_key(
+        &mut self,
+        updates: &[features::perkey::KeyColor],
+    ) -> Result<Vec<features::perkey::KeyColor>, HidppError> {
+        features::perkey::set(self, updates)
     }
 
     /// Legacy LED on/off state (`0x1300`).

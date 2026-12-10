@@ -13,6 +13,7 @@ mod export;
 mod macros;
 mod model;
 mod state;
+mod tray;
 mod ui;
 mod worker;
 
@@ -261,6 +262,15 @@ impl Bridge {
             }
         }
     }
+
+    /// Fire-and-forget command that produces no render snapshot and must
+    /// not touch the busy/pending counters (window visibility changes).
+    fn send_passive(&self, command: worker::Command) {
+        if self.commands.send(command).is_err() {
+            eprintln!("charlotte: worker stopped; command not sent");
+            self.dead.set(true);
+        }
+    }
 }
 
 /// Merge one worker update into the window. Runs on the UI thread.
@@ -338,16 +348,93 @@ fn apply_update(ui: &AppWindow, bridge: &Bridge, update: worker::Update) {
     }
 }
 
+/// Read just the persisted `[app]` settings for the first paint, before
+/// the worker's first snapshot arrives. This peeks at the file directly
+/// instead of `Config::load`: a full load would quarantine a corrupt
+/// file before the worker can report the error. Any failure (no HOME,
+/// missing or unparsable file) falls back to defaults; the worker then
+/// owns the real config and its config-error reporting.
+fn initial_app_settings() -> charlotte_engine::config::AppSettings {
+    use charlotte_platform::paths::Paths;
+    let Ok(paths) = Paths::resolve() else {
+        return charlotte_engine::config::AppSettings::default();
+    };
+    let path = paths.config_dir.join(charlotte_engine::config::FILE_NAME);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return charlotte_engine::config::AppSettings::default();
+    };
+    let Ok(document) = text.parse::<toml::Table>() else {
+        return charlotte_engine::config::AppSettings::default();
+    };
+    document
+        .get("app")
+        .and_then(|app| app.clone().try_into().ok())
+        .unwrap_or_default()
+}
+
 fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     let (commands, updates) = worker::spawn(discovery.clone());
+    let tray_ok = tray::tray_available();
+    let seeded = initial_app_settings();
+    let initial_view = View {
+        start_minimized: seeded.start_minimized,
+        close_to_tray: seeded.close_to_tray,
+        tray_available: tray_ok,
+        ..View::default()
+    };
     let bridge = Rc::new(Bridge {
         commands,
-        view: RefCell::new(View::default()),
+        view: RefCell::new(initial_view),
         pending: Cell::new(0),
         dead: Cell::new(false),
         open: RefCell::new(None),
     });
+
+    // Tray icon for the whole process lifetime: menu/activation shows the
+    // window again, Quit is the one tray action that really exits.
+    let tray_icon = CharlotteTray::new()?;
+    tray_icon.set_shown(tray_ok);
+    {
+        let weak = app.as_weak();
+        let bridge = Rc::clone(&bridge);
+        tray_icon.on_show_window(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let _ = ui.show();
+            bridge.send_passive(worker::Command::SetHidden { hidden: false });
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let tray_weak = tray_icon.as_weak();
+        tray_icon.on_quit_app(move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.hide();
+            }
+            if let Some(icon) = tray_weak.upgrade() {
+                icon.set_shown(false);
+            }
+            let _ = slint::quit_event_loop();
+        });
+    }
+
+    // Window close: hide to the tray only when the setting is on and a
+    // tray exists; otherwise the close really quits.
+    {
+        let bridge = Rc::clone(&bridge);
+        app.window().on_close_requested(move || {
+            let close_to_tray = bridge.view.borrow().close_to_tray;
+            match tray::close_action(close_to_tray, tray_ok) {
+                tray::CloseAction::HideToTray => {
+                    bridge.send_passive(worker::Command::SetHidden { hidden: true });
+                }
+                tray::CloseAction::Quit => {
+                    let _ = slint::quit_event_loop();
+                }
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
 
     editor::install(&app, &bridge);
     app.set_view(model::VIEW_DEVICES);
@@ -517,6 +604,23 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
         });
     }
 
+    {
+        let weak = app.as_weak();
+        let bridge = Rc::clone(&bridge);
+        app.on_set_app_toggle(move |name, value| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            bridge.send(
+                &ui,
+                worker::Command::SetAppToggle {
+                    name: name.to_string(),
+                    value,
+                },
+            );
+        });
+    }
+
     // Drain worker updates on the UI thread. Slint has no declarative timer,
     // so a short repeating timer keeps the event loop responsive.
     let timer = slint::Timer::default();
@@ -560,8 +664,20 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
         );
     }
 
-    let result = app.run();
+    // Start hidden when configured (and a tray exists to bring the
+    // window back); otherwise show like a normal window. The loop runs
+    // until an explicit quit (tray Quit, or a close that does not hide
+    // to tray) so a hidden window never ends the process by itself.
+    let start_hidden = tray::should_start_hidden(bridge.view.borrow().start_minimized, tray_ok);
+    if start_hidden {
+        bridge.send_passive(worker::Command::SetHidden { hidden: true });
+    } else if let Err(error) = app.show() {
+        timer.stop();
+        return Err(error);
+    }
+    let result = slint::run_event_loop_until_quit();
     timer.stop();
+    let _ = app.hide();
     result
 }
 

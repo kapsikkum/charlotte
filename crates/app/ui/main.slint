@@ -1689,9 +1689,13 @@ component SettingsView inherits Rectangle {
     in property <string> config-path;
     in property <string> access-warning;
     in property <bool> has-access-warning;
+    in property <bool> start-minimized;
+    in property <bool> close-to-tray;
+    in property <bool> tray-available;
     callback export-settings;
     callback reset-settings;
     callback grant-access;
+    callback set-app-toggle(string, bool);
     private property <bool> reset-armed: false;
 
     ScrollView {
@@ -1735,6 +1739,38 @@ component SettingsView inherits Rectangle {
                                 Button { label: "Grant HID access"; primary: true; clicked => { root.grant-access(); } }
                             }
                         }
+                    }
+                }
+
+                Card {
+                    title: "Window and tray";
+                    if root.tray-available : ToggleRow {
+                        divider: false;
+                        label: "Start minimized";
+                        on: root.start-minimized;
+                        toggled(flag) => { root.set-app-toggle("start_minimized", flag); }
+                    }
+                    if root.tray-available : Rectangle {
+                        height: 38px;
+                        Divider { y: 0; }
+                        ToggleRow {
+                            divider: false;
+                            label: "Close to tray";
+                            on: root.close-to-tray;
+                            toggled(flag) => { root.set-app-toggle("close_to_tray", flag); }
+                        }
+                    }
+                    if root.tray-available : Text {
+                        text: "Closing the window hides it to the tray and keeps Charlotte running. Use Quit in the tray menu to exit.";
+                        color: Palette.dim;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    if !root.tray-available : Text {
+                        text: "No system tray is available in this session, so the window always starts visible and closing it quits Charlotte.";
+                        color: Palette.dim;
+                        font-size: 11px;
+                        wrap: word-wrap;
                     }
                 }
 
@@ -1946,6 +1982,32 @@ component AboutView inherits Rectangle {
 
 }
 
+// System tray icon. Slint backs this with ksni (StatusNotifierItem) on
+// Linux/BSD, Shell_NotifyIconW on Windows and NSStatusItem on macOS.
+// The host keeps one instance alive for the process lifetime, shows or
+// hides it (`shown`), and answers `show-window` / `quit-app`. A visible
+// tray keeps Slint's event loop alive after the window hides.
+export component CharlotteTray inherits SystemTrayIcon {
+    in-out property <bool> shown: true;
+    callback show-window;
+    callback quit-app;
+    icon: @image-url("logo.svg");
+    tooltip: "Charlotte";
+    title: "Charlotte";
+    visible: root.shown;
+    clicked => { root.show-window(); }
+    Menu {
+        MenuItem {
+            title: "Open Charlotte";
+            activated => { root.show-window(); }
+        }
+        MenuItem {
+            title: "Quit Charlotte";
+            activated => { root.quit-app(); }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Window
 // ---------------------------------------------------------------------------
@@ -1980,6 +2042,9 @@ export component AppWindow inherits Window {
     in-out property <string> settings-status: "";
     in-out property <bool> settings-status-error: false;
     in-out property <string> settings-config-path: "";
+    in-out property <bool> settings-start-minimized: true;
+    in-out property <bool> settings-close-to-tray: true;
+    in-out property <bool> settings-tray-available: false;
 
     in-out property <string> about-version: "";
     in-out property <string> about-config: "";
@@ -2003,6 +2068,7 @@ export component AppWindow inherits Window {
     callback apply-button(int, int, string, string);
     callback export-settings();
     callback reset-settings();
+    callback set-app-toggle(string, bool);
 
     // Below this width the nav shrinks to icons and the rail narrows.
     private property <bool> compact: root.width < 1180px;
@@ -2122,9 +2188,13 @@ export component AppWindow inherits Window {
                     config-path: root.settings-config-path;
                     access-warning: root.access-warning;
                     has-access-warning: root.has-access-warning;
+                    start-minimized: root.settings-start-minimized;
+                    close-to-tray: root.settings-close-to-tray;
+                    tray-available: root.settings-tray-available;
                     export-settings => { root.export-settings(); }
                     reset-settings => { root.reset-settings(); }
                     grant-access => { root.grant-access(); }
+                    set-app-toggle(name, flag) => { root.set-app-toggle(name, flag); }
                 }
                 if view == 2 : ModulesView {
                     modules: modules;
