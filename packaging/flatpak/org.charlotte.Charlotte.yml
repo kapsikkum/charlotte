@@ -9,6 +9,8 @@ finish-args:
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
+  # Audio module: talk to the user's PipeWire, nothing else on the host.
+  - --filesystem=xdg-run/pipewire-0
   - --filesystem=xdg-config/charlotte:create
   - --filesystem=xdg-data/charlotte:create
 build-options:
@@ -19,6 +21,96 @@ build-options:
   build-args:
     - --share=network
 modules:
+  # Audio module tools the runtime lacks. The sandbox only gets the user's
+  # PipeWire socket; no flatpak-spawn --host, so these run inside the sandbox.
+  #
+  # Needed for the `pipewire` daemon binary (the EQ runs as `pipewire -c
+  # <conf>`) and the filter-chain module, which the runtime does not ship.
+  # Newer than the runtime's 1.4.9 on purpose: 1.4.9's `pw-dump` emits invalid
+  # JSON against a 1.6 server (unknown param types), and a newer client works
+  # against older servers. Bump this when the host's PipeWire moves on.
+  - name: pipewire
+    buildsystem: meson
+    config-opts:
+      - -Dtests=disabled
+      - -Dexamples=disabled
+      - -Dman=disabled
+      - -Ddocs=disabled
+      - -Dlibsystemd=disabled
+      - -Dlogind=disabled
+      - -Dsystemd-system-service=disabled
+      - -Dsystemd-user-service=disabled
+      - -Dsession-managers=[]
+      - -Dpipewire-alsa=disabled
+      - -Dpipewire-jack=disabled
+      - -Djack=disabled
+      - -Dpipewire-v4l2=disabled
+      - -Dv4l2=disabled
+      - -Dgstreamer=disabled
+      - -Dbluez5=disabled
+      - -Dlibcamera=disabled
+      - -Dlibusb=disabled
+      - -Dlibpulse=disabled
+      - -Dsdl2=disabled
+      - -Davahi=disabled
+      - -Dvulkan=disabled
+      - -Dsndfile=disabled
+      - -Dffmpeg=disabled
+      - -Dlv2=disabled
+      - -Dx11=disabled
+      - -Dx11-xfixes=disabled
+      - -Droc=disabled
+      - -Dlibmysofa=disabled
+      - -Dreadline=disabled
+      - -Dflatpak=disabled
+      - -Dselinux=disabled
+      - -Dsnap=disabled
+      - -Dtest=disabled
+      - -Dudevrulesdir=/app/lib/udev/rules.d
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.6.12/pipewire-1.6.12.tar.gz
+        sha256: 73dd5d5c7e67993d33de0930df5189bd5cb8883d8e3c81ab7866b1370f029eb3
+
+  # Only `wpctl` is used (volume and default-sink queries/changes). The
+  # WirePlumber daemon itself is not run in the sandbox.
+  - name: wireplumber
+    buildsystem: meson
+    build-options:
+      build-args:
+        - --share=network # meson wrap fetches the bundled Lua
+    config-opts:
+      - -Dsystem-lua=false
+      - -Dintrospection=disabled
+      - -Ddoc=disabled
+      - -Dtests=false
+      - -Dsystemd=disabled
+      - -Dsystemd-user-service=false
+      - -Dsystemd-system-service=false
+      - -Delogind=disabled
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/pipewire/wireplumber/-/archive/0.5.12/wireplumber-0.5.12.tar.gz
+        sha256: 0ce5cd48087bc5b559d7e1a947e9e0adb2a9b6f1dabd984af801f30fbba5e19c
+
+  # Only `amixer` is used (headset mic gain and sidetone live in the USB
+  # audio mixer). It needs /dev/snd, covered by --device=all.
+  - name: alsa-utils
+    config-opts:
+      - --disable-alsamixer
+      - --disable-nls
+      - --disable-xmlto
+      - --disable-bat
+      - --disable-alsaconf
+      - --disable-rst2man
+      - --disable-alsaloop
+      - --with-udev-rules-dir=/app/lib/udev/rules.d
+      - --with-systemdsystemunitdir=/app/lib/systemd/system
+    sources:
+      - type: archive
+        url: https://www.alsa-project.org/files/pub/utils/alsa-utils-1.2.14.tar.bz2
+        sha256: 0794c74d33fed943e7c50609c13089e409312b6c403d6ae8984fc429c0960741
+
   - name: charlotte
     buildsystem: simple
     build-commands:
@@ -39,6 +131,10 @@ modules:
       - install -Dm644 packaging/linux/60-charlotte.rules /app/share/charlotte/60-charlotte.rules
       - mkdir -p /app/lib/charlotte/modules
       - cp -r modules/logitech-hidpp modules/razer-laptop /app/lib/charlotte/modules/
+      - install -Dm644 modules/audio-pipewire/module.toml /app/lib/charlotte/modules/audio-pipewire/module.toml
+      - install -Dm755 modules/audio-pipewire/module.py /app/lib/charlotte/modules/audio-pipewire/module.py
+      - install -Dm644 modules/rode-usb/module.toml /app/lib/charlotte/modules/rode-usb/module.toml
+      - install -Dm755 modules/rode-usb/module.py /app/lib/charlotte/modules/rode-usb/module.py
     sources:
       - type: dir
         path: ../..
