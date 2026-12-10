@@ -107,6 +107,9 @@ jobs:
             grep -am1 -A25 'error: linking with' /tmp/makepkg.clean.log | tail -n +2 | head -8 | while read -r line; do
               echo "::error title=arch ldout::$(echo "$line" | cut -c1-300)"
             done
+            grep -aoE '.{0,45}zstd.{0,45}' /tmp/makepkg.clean.log | head -6 | while read -r line; do
+              echo "::error title=arch ztok::$(echo "$line" | cut -c1-300)"
+            done
           fi
           exit $rc
       - uses: actions/upload-artifact@v4
