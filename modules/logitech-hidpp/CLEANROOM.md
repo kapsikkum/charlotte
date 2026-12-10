@@ -115,3 +115,196 @@ Then check, per device:
 
 Until that runs, treat every setting as "implemented from the public layout,
 not proven on this hardware".
+
+## Onboard profiles, button bindings and macros (`0x8100`)
+
+Code: `crates/hidpp/src/features/onboard.rs`, `modules/logitech-hidpp/src/{profiles,script}.rs`.
+
+Sources: libratbag `src/hidpp20.h` and `src/hidpp20.c` read as a protocol
+reference only (GPL-2.0, nothing copied): function numbers, button-binding byte
+layout, special-action ids, macro opcode values, CRC placement. Layouts were
+re-derived and tested here against a simulated memory.
+
+**Verified on a real G502 HERO (firmware U1 27.03.B0010), 2026-12-09:**
+
+- `0x8100` is feature index 12; description reports memory model 1, profile
+  format 2, macro format 1, 5 profiles, 11 buttons, 16 sectors of 256 bytes.
+- Sector CRC is CRC-16/CCITT-FALSE, big-endian in the last two bytes. It matched
+  on the directory and all five profile sectors read from the device.
+- Sectors 6..15 were all zero (no CRC) on a unit with no macros.
+- Write sequence (`6` start, 16-byte `7` chunks, `8` end) stored a sector that
+  read back byte-identical: an identical rewrite of sector 1, a one-binding edit,
+  and a macro in sector 6.
+- A binding edit changed only the four binding bytes and the CRC.
+- Button bindings decoded as expected (left/right/middle/back/forward, DPI
+  shift/prev/next, cycle profile, tilt left/right).
+- A full restore from a pre-test dump left all 4096 bytes identical.
+- Writing an all-zero (CRC-less) sector stores the data but the end-of-write
+  request is not acknowledged (timeout). Sealed sectors acknowledge normally.
+
+**Macro execution, verified by capturing the mouse's keyboard interface
+(`evtest`) while the user pressed the buttons (2026-12-09):**
+- `0x43` key down, `0x40` delay, `0x44` key up, `0xff` end, bound with
+  `00 <sector> 00 00`: a single-key macro fired F12 down then up 21 ms later.
+- `0x02` as the **last op** before `0xff` repeats the whole macro while the
+  button is held; the cycle in progress finishes, then it stops on release.
+  22 repeats in 2.6 s at a 123 ms period for a 20 ms + 100 ms body.
+- `0x01` between key down and key up holds the key until the button is released
+  (F14 down at press, up at release 1.95 s later).
+- `0x03` as the **last op** starts a repeating macro on one press and stops it on
+  the next press. One run: 54 repeats over 6.6 s, last event a key-up. A second run
+  with a quick double tap showed a 48 ms gap (stop then restart), consistent with
+  that reading.
+- Period accuracy of `interval` padding: a requested 150 ms period measured
+  153 ms on all 9 gaps (about 3 ms device overhead per loop), the 10 ms hold of
+  `hold 10ms` measured 11 ms and the default 20 ms hold 21 ms.
+- An unrolled `repeat 5 interval 100ms { f16 }` (57 bytes, crossing several
+  16-byte chunks inside one sector) fired exactly 5 presses 102 ms apart with a
+  21 ms hold, then stopped. Multi-chunk macros within one sector therefore work.
+- A macro modifier byte of `0` with the key's own HID usage works for modifier
+  keys as separate down/up ops (modifiers `0xe0..0xe7`).
+
+**Not verified:** `0x02` / `0x03` / `0x01` anywhere other than as described
+above (the compiler never emits them elsewhere); `0x60` jump, `0x41/0x42`
+button and `0x45/0x46` consumer opcodes (not emitted); macros that continue over
+more than one sector; consumer-key bindings. The opcode values `0x01..0x03` and
+`0x60` come from libratbag's `hidpp20.h`; their operands and placement are not
+described there and were found by experiment. Modifier bytes other than `0` in
+key ops are not exercised by the script language.
+
+Safety limits in code: sector 0 is never written; only the active profile's
+sector and macro sectors 6..9 are written; only profile format 2 / macro format
+1 in onboard mode is offered; every write is read back; an edit that would leave
+no left-click button is refused.
+
+## Button labels and structured macro editor
+
+- Button labels come only from the verified default bindings of the
+  device's onboard profile (left, right, middle, back, forward, DPI shift,
+  wheel tilt right/left). Buttons without a verified default are labelled
+  by number only; nothing is guessed.
+- The `buttons` setting declares an option list (mouse buttons, DPI
+  actions, profile cycle, wheel tilt, disabled, key combos, `Macro N`)
+  and the keys it can encode; no new device traffic is involved.
+- The `macro_editor` setting (compatible new kind) carries a structured
+  macro (mode, count, interval, key hold, ordered steps). The module
+  compiles it to the script grammar documented above, writes it through
+  the same verified path and reads it back. The structured form is kept in
+  a side file (`macros.json`) and shown only while it still recompiles to
+  exactly the ops stored on the device; otherwise the decoded ops are
+  shown. No new opcodes are emitted.
+
+## Mouse-button macro steps (verified on hardware)
+
+Opcodes `0x41` (button down) and `0x42` (button up), operand a big-endian
+16-bit button mask (left 1, right 2, middle 4, back 8, forward 0x10).
+Verified on a G502 HERO by writing test macros, capturing the mouse's pointer
+interface with evtest and pressing the bound button:
+
+- E1 left down, 100 ms, up: LEFT down, ~100 ms later up. Matched.
+- E2 right then middle, 50 ms holds: matched.
+- E3 back then forward: matched (evdev names SIDE = back 0x113, EXTRA =
+  forward 0x114).
+
+`script::VERIFIED_MOUSE_BUTTONS` lists exactly these five. Other masks are
+not emitted and are refused with a reason.
+
+**Combined key + held click (verified):** B1 (left down, 300 ms, F13 down/up,
+300 ms, left up) on the thumb button produced LEFT down at 0 ms, F13 at about
+301/332 ms and LEFT up at about 633 ms.
+
+**E4 resolved:** the earlier E4 saw nothing because index 7 (button 8) is not
+the physical button that was pressed; the test said nothing about the macro.
+
+## Modifier keys (ctrl and shift verified; others refused)
+
+The earlier B2 test (`43 00 e0` ctrl down, left click, `44 00 e0`) produced no
+CTRL event, and an older note here claimed modifier usages `0xe0..0xe7` work
+as separate key ops. **That claim was wrong and is withdrawn**: a modifier
+usage in the key byte with mask 0 does not press anything. The mask byte
+carries the modifiers. Verified on a G502 HERO by `mouse_exp3.py` (evdev
+capture of the pointer and keyboard interfaces):
+
+- C1 `43 01 00` / `44 01 00`: CTRL down/up, 61 ms hold.
+- C2 `43 01 06` / `44 01 06`: CTRL+C in one op.
+- C3 `43 01 00; 43 00 06; ...`: CTRL down at 0 ms, C down 31, C up 92,
+  CTRL up 123 (correct ordering).
+- C4 mask `01` plus usage `e0`: also CTRL (redundant, never emitted).
+- Direct button bindings: `80 02 01 06` = ctrl+c, `80 02 01 00` = ctrl alone,
+  `80 02 02 04` = shift+a (shift mask `02`), `80 02 00 68` = plain F13.
+
+Encoding in the compiler: modifiers become the mask of the first plain key
+(`ctrl+c` is one op pair `43 01 06` / `44 01 06`); a modifier alone is
+`(mask, 0)`; `down:`/`up:` accept `ctrl+c`-style single presses. Only ctrl
+(`0x01`) and shift (`0x02`) are accepted. **Not verified:** alt (`0x04`),
+super (`0x08`) and the right-hand variants; they are refused with "not
+verified on this device yet", the editor does not offer them, the recorder
+skips them and the picker has no Alt+Tab. Existing device data that uses
+them is still decoded and shown. Copy/Paste/Cut/Undo (ctrl-based) are in the
+picker again.
+
+## Button labels and structured macro editor
+
+- Button labels come only from the verified default bindings of the
+  device's onboard profile (left, right, middle, back, forward, DPI shift,
+  wheel tilt right/left). Buttons without a verified default are labelled
+  by number only; nothing is guessed.
+- The `buttons` setting declares an option list (mouse buttons, DPI
+  actions, profile cycle, wheel tilt, disabled, key combos, `Macro N`)
+  and the keys it can encode; no new device traffic is involved.
+- The `macro_editor` setting (compatible new kind) carries a structured
+  macro (mode, count, interval, key hold, ordered steps). The module
+  compiles it to the script grammar documented above, writes it through
+  the same verified path and reads it back. The structured form is kept in
+  a side file (`macros.json`) and shown only while it still recompiles to
+  exactly the ops stored on the device; otherwise the decoded ops are
+  shown. No new opcodes are emitted.
+
+## Mouse-button macro steps (verified on hardware)
+
+Opcodes `0x41` (button down) and `0x42` (button up), operand a big-endian
+16-bit button mask (left 1, right 2, middle 4, back 8, forward 0x10).
+Verified on a G502 HERO by writing test macros, capturing the mouse's pointer
+interface with evtest and pressing the bound button:
+
+- E1 left down, 100 ms, up: LEFT down, ~100 ms later up. Matched.
+- E2 right then middle, 50 ms holds: matched.
+- E3 back then forward: matched (evdev names SIDE = back 0x113, EXTRA =
+  forward 0x114).
+
+`script::VERIFIED_MOUSE_BUTTONS` lists exactly these five. Other masks are
+not emitted and are refused with a reason.
+
+**Combined key + held click (verified):** B1 (left down, 300 ms, F13 down/up,
+300 ms, left up) on the thumb button produced LEFT down at 0 ms, F13 at about
+301/332 ms and LEFT up at about 633 ms.
+
+**E4 resolved:** the earlier E4 saw nothing because index 7 (button 8) is not
+the physical button that was pressed; the test said nothing about the macro.
+
+## Modifier keys (NOT verified; refused)
+
+B2 (`43 00 e0` ctrl down, left click, `44 00 e0`) produced the click but **no
+CTRL key event**, so a modifier pressed with the plain key-down opcode does not
+work. This also contradicts the earlier note here that modifier usages
+`0xe0..0xe7` work as separate down/up ops: that note was never confirmed by a
+capture and is withdrawn. Until a capture shows a working encoding, the
+compiler refuses ctrl/shift/alt/super in macro scripts, structured steps,
+hold-until-release and `key:` button bindings ("modifier keys ... are not
+verified on this device yet"), the editor offers no modifier keys and the
+recorder skips them, and the picker lists no Ctrl/Alt shortcuts. Existing
+bindings and macros that use modifiers are still decoded and shown. Candidate
+encodings (modifier mask in the key-down op, one-op chords, direct bindings
+with a modifier byte) are tested by `mouse_exp3.py`.
+
+## Button labels
+
+Capture on the user's G502 HERO: the small button behind the scroll wheel is
+button 9 (a marker macro bound there fired). Its factory binding is "cycle
+profile" (special `0x0a`), and the five factory profiles carry different
+DPI settings in their headers (read from the backup, layout inferred: profile 1
+lists 1200/2400/3200/6400, profile 2 lists 800/1800/3200/6400, profiles 3 to 5
+hold a single 2400, 3200 and 6400), so cycling profiles also changes DPI. It is labelled "Profile / DPI cycle (button
+behind the wheel)". Buttons 6 to 8 have factory bindings (DPI shift, DPI down,
+DPI up) but the owner reports no such buttons, so they are labelled by number
+only.

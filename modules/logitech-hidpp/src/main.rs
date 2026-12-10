@@ -8,6 +8,10 @@
 //! Read-only values (`battery.*`, `device.*`, `buttons.*`) reject `apply` with
 //! `unsupported`; no setting is backed by a placeholder value.
 
+mod macro_model;
+mod profiles;
+mod script;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Write};
 use std::thread;
@@ -225,6 +229,8 @@ struct Live {
     caps: Caps,
     last_battery: Option<(Option<u8>, bool)>,
     last_battery_at: Option<Instant>,
+    /// Decoded onboard memory, read once and refreshed after each onboard write.
+    onboard_state: Option<profiles::State>,
 }
 
 /// What enumeration actually proved about a device.
@@ -239,6 +245,7 @@ struct Caps {
     led: Option<LedState>,
     legacy_led: bool,
     controls: Option<Vec<Control>>,
+    onboard: Option<profiles::Caps>,
 }
 
 #[derive(Debug, Clone)]
@@ -294,6 +301,7 @@ impl Service {
                     caps,
                     last_battery,
                     last_battery_at: Some(Instant::now()),
+                    onboard_state: None,
                 }),
             });
         }
@@ -492,6 +500,7 @@ fn probe(
     let led = device.led_effects().ok();
     let legacy_led = led.is_none() && device.legacy_led().ok().is_some();
     let controls = device.controls().ok();
+    let onboard = profiles::probe(device);
 
     Caps {
         name,
@@ -503,6 +512,7 @@ fn probe(
         led,
         legacy_led,
         controls,
+        onboard,
     }
 }
 
@@ -579,7 +589,7 @@ fn build_info(
     } else {
         Transport::Receiver { slot: index }
     };
-    let settings = build_settings(caps);
+    let settings = build_settings(caps, item.pid);
     let panels = build_panels(&settings);
 
     DeviceInfo {
@@ -590,7 +600,7 @@ fn build_info(
         unit_id: item.serial.clone(),
         transport,
         wireframe: Some(wireframe),
-        class: None,
+        class: Some(class.as_str().to_owned()),
         panels,
         settings,
         extra: Extra::new(),
@@ -603,7 +613,7 @@ fn readout(label: &str, unit: Option<&str>) -> SettingCaps {
     caps
 }
 
-fn build_settings(caps: &Caps) -> BTreeMap<String, SettingCaps> {
+fn build_settings(caps: &Caps, pid: u16) -> BTreeMap<String, SettingCaps> {
     let mut settings = BTreeMap::new();
 
     if caps.battery {
@@ -680,6 +690,9 @@ fn build_settings(caps: &Caps) -> BTreeMap<String, SettingCaps> {
             .insert("writable".to_owned(), JsonValue::Bool(false));
         settings.insert("buttons.map".to_owned(), map);
     }
+    if let Some(onboard) = &caps.onboard {
+        settings.extend(profiles::settings(onboard, pid));
+    }
     settings
 }
 
@@ -707,11 +720,16 @@ fn build_panels(settings: &BTreeMap<String, SettingCaps>) -> Vec<Panel> {
         performance,
     );
 
-    let buttons: Vec<String> = ["buttons.count", "buttons.map"]
-        .into_iter()
-        .filter(|key| settings.contains_key(*key))
-        .map(str::to_owned)
-        .collect();
+    let buttons: Vec<String> = [
+        "buttons.count",
+        "buttons.map",
+        profiles::BUTTONS_KEY,
+        profiles::MACROS_KEY,
+    ]
+    .into_iter()
+    .filter(|key| settings.contains_key(*key))
+    .map(str::to_owned)
+    .collect();
     push_panel(&mut panels, &mut order, "buttons", "Buttons", buttons);
 
     let device: Vec<String> = [
@@ -820,6 +838,22 @@ fn read_entry(entry: &mut Entry) -> Result<Snapshot, ModuleError> {
             "buttons.map".to_owned(),
             Value::Other(controls_json(&controls)),
         );
+    }
+
+    if let Some(onboard) = &caps.onboard {
+        if live.onboard_state.is_none() {
+            live.onboard_state = profiles::read_state(&mut live.device, onboard).ok();
+        }
+        if let Some(decoded) = &live.onboard_state {
+            state.insert(
+                profiles::BUTTONS_KEY.to_owned(),
+                Value::Other(decoded.buttons.clone()),
+            );
+            state.insert(
+                profiles::MACROS_KEY.to_owned(),
+                Value::Other(decoded.macros.clone()),
+            );
+        }
     }
 
     if let Some(battery) = battery {
@@ -950,6 +984,26 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
                 .map_err(|error| apply_error(error, "read lighting effect"))?;
             Ok(Value::Other(led_json(&state)))
         }
+        profiles::BUTTONS_KEY | profiles::MACROS_KEY => {
+            let onboard = caps.onboard.as_ref().ok_or_else(|| {
+                ModuleError::Unsupported("onboard profiles are not available".to_owned())
+            })?;
+            let raw = serde_json::to_value(value).unwrap_or(JsonValue::Null);
+            // Whatever happens, re-read next time rather than trust the cache.
+            live.onboard_state = None;
+            let decoded = if key == profiles::BUTTONS_KEY {
+                profiles::apply_buttons(&mut live.device, onboard, &raw)?
+            } else {
+                profiles::apply_macros(&mut live.device, onboard, &raw)?
+            };
+            let actual = if key == profiles::BUTTONS_KEY {
+                decoded.buttons.clone()
+            } else {
+                decoded.macros.clone()
+            };
+            live.onboard_state = Some(decoded);
+            Ok(Value::Other(actual))
+        }
         other => Err(ModuleError::Unsupported(format!(
             "setting {other:?} is not writable"
         ))),
@@ -973,9 +1027,7 @@ fn apply_error(error: HidppError, action: &str) -> ModuleError {
         HidppError::Short => {
             ModuleError::Rejected(format!("device sent a malformed reply for {action}"))
         }
-        HidppError::Verify(message) => {
-            ModuleError::Rejected(format!("device rejected {action}: {message}"))
-        }
+        HidppError::Verify(message) => ModuleError::Rejected(format!("{action}: {message}")),
     }
 }
 
