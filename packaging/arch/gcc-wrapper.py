@@ -60,7 +60,9 @@ def main():
             out += arg[4:].split(",")
             continue
         base = os.path.basename(arg)
-        if base.endswith(".rlib") and base.startswith(("libzstd_sys-", "libring-")):
+        if (base.endswith(".rlib") and base.startswith(("libzstd_sys-", "libring-"))) or (
+            base.startswith("libring_core_") and base.endswith(".a")
+        ):
             out += ["--whole-archive", arg, "--no-whole-archive"]
         else:
             out.append(arg)
