@@ -4,6 +4,7 @@
 //! is a pure function of the environment, so tests can supply their own lookup
 //! closure and never touch the real environment.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -91,30 +92,45 @@ impl std::error::Error for PathsError {
     }
 }
 
-fn lookup_value(
-    lookup: &impl Fn(&str) -> Option<String>,
-    name: &'static str,
-) -> Result<String, PathsError> {
-    lookup(name)
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or(PathsError::MissingEnv(name))
+type EnvLookup<'a> = dyn Fn(&str) -> Option<OsString> + 'a;
+
+fn optional_path(lookup: &EnvLookup<'_>, name: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(lookup(name)?);
+    match path.to_str() {
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(trimmed))
+            }
+        }
+        None => {
+            if path.as_os_str().is_empty() {
+                None
+            } else {
+                Some(path)
+            }
+        }
+    }
 }
 
-fn optional_value(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
-    lookup(name)
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+fn required_path(lookup: &EnvLookup<'_>, name: &'static str) -> Result<PathBuf, PathsError> {
+    optional_path(lookup, name).ok_or(PathsError::MissingEnv(name))
 }
 
-fn override_or(lookup: &impl Fn(&str) -> Option<String>, name: &str, fallback: PathBuf) -> PathBuf {
-    optional_value(lookup, name).map_or(fallback, PathBuf::from)
+fn xdg_path(lookup: &EnvLookup<'_>, name: &str) -> Option<PathBuf> {
+    optional_path(lookup, name).filter(|path| path.is_absolute())
+}
+
+fn override_or(lookup: &EnvLookup<'_>, name: &str, fallback: PathBuf) -> PathBuf {
+    optional_path(lookup, name).unwrap_or(fallback)
 }
 
 impl Paths {
     /// Resolve the directories for this process from the real environment.
     pub fn resolve() -> Result<Self, PathsError> {
-        Self::resolve_with(|name| std::env::var(name).ok())
+        Self::resolve_for_os(Platform::current(), &|name| std::env::var_os(name))
     }
 
     /// Resolve the directories using a caller supplied environment lookup.
@@ -133,44 +149,52 @@ impl Paths {
         platform: Platform,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, PathsError> {
+        Self::resolve_for_os(platform, &|name| lookup(name).map(OsString::from))
+    }
+
+    fn resolve_for_os(platform: Platform, lookup: &EnvLookup<'_>) -> Result<Self, PathsError> {
         match platform {
-            Platform::Windows => Self::resolve_windows(&lookup),
-            Platform::Linux | Platform::Other => Self::resolve_linux(&lookup),
+            Platform::Windows => Self::resolve_windows(lookup),
+            Platform::Linux | Platform::Other => Self::resolve_linux(lookup),
         }
     }
 
-    fn resolve_linux(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, PathsError> {
-        let home = lookup_value(&lookup, "HOME")?;
-        let config_home = optional_value(&lookup, "XDG_CONFIG_HOME")
-            .map_or_else(|| PathBuf::from(&home).join(".config"), PathBuf::from);
-        let data_home = optional_value(&lookup, "XDG_DATA_HOME")
-            .map_or_else(|| PathBuf::from(&home).join(".local/share"), PathBuf::from);
-        let cache_home = optional_value(&lookup, "XDG_CACHE_HOME")
-            .map_or_else(|| PathBuf::from(&home).join(".cache"), PathBuf::from);
-        let state_home = optional_value(&lookup, "XDG_STATE_HOME")
-            .map_or_else(|| PathBuf::from(&home).join(".local/state"), PathBuf::from);
+    fn resolve_linux(lookup: &EnvLookup<'_>) -> Result<Self, PathsError> {
+        let xdg_dir = |name: &str, suffix: &str| -> Result<PathBuf, PathsError> {
+            match xdg_path(lookup, name) {
+                Some(home) => Ok(home.join(APP_DIR)),
+                None => Ok(required_path(lookup, "HOME")?.join(suffix).join(APP_DIR)),
+            }
+        };
 
-        let data_dir = override_or(&lookup, DATA_DIR_ENV, data_home.join(APP_DIR));
+        let dir = |env_name: &str, xdg_name: &str, suffix: &str| -> Result<PathBuf, PathsError> {
+            match optional_path(lookup, env_name) {
+                Some(path) => Ok(path),
+                None => xdg_dir(xdg_name, suffix),
+            }
+        };
+
+        let data_dir = dir(DATA_DIR_ENV, "XDG_DATA_HOME", ".local/share")?;
         Ok(Self {
-            config_dir: override_or(&lookup, CONFIG_DIR_ENV, config_home.join(APP_DIR)),
+            config_dir: dir(CONFIG_DIR_ENV, "XDG_CONFIG_HOME", ".config")?,
             modules_dir: data_dir.join("modules"),
             data_dir,
-            cache_dir: override_or(&lookup, CACHE_DIR_ENV, cache_home.join(APP_DIR)),
-            state_dir: override_or(&lookup, STATE_DIR_ENV, state_home.join(APP_DIR)),
+            cache_dir: dir(CACHE_DIR_ENV, "XDG_CACHE_HOME", ".cache")?,
+            state_dir: dir(STATE_DIR_ENV, "XDG_STATE_HOME", ".local/state")?,
         })
     }
 
-    fn resolve_windows(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, PathsError> {
-        let roaming = PathBuf::from(lookup_value(&lookup, "APPDATA")?);
-        let local = PathBuf::from(lookup_value(&lookup, "LOCALAPPDATA")?);
+    fn resolve_windows(lookup: &EnvLookup<'_>) -> Result<Self, PathsError> {
+        let roaming = required_path(lookup, "APPDATA")?;
+        let local = required_path(lookup, "LOCALAPPDATA")?;
 
-        let data_dir = override_or(&lookup, DATA_DIR_ENV, local.join(APP_DIR));
+        let data_dir = override_or(lookup, DATA_DIR_ENV, local.join(APP_DIR));
         Ok(Self {
-            config_dir: override_or(&lookup, CONFIG_DIR_ENV, roaming.join(APP_DIR)),
+            config_dir: override_or(lookup, CONFIG_DIR_ENV, roaming.join(APP_DIR)),
             modules_dir: data_dir.join("modules"),
             data_dir,
-            cache_dir: override_or(&lookup, CACHE_DIR_ENV, local.join(APP_DIR).join("cache")),
-            state_dir: override_or(&lookup, STATE_DIR_ENV, local.join(APP_DIR).join("state")),
+            cache_dir: override_or(lookup, CACHE_DIR_ENV, local.join(APP_DIR).join("cache")),
+            state_dir: override_or(lookup, STATE_DIR_ENV, local.join(APP_DIR).join("state")),
         })
     }
 
@@ -338,6 +362,34 @@ mod tests {
         assert_eq!(paths.config_dir, PathBuf::from(r"D:\cfg"));
         assert_eq!(paths.cache_dir, PathBuf::from(r"D:\cache"));
         assert_eq!(paths.data_dir, PathBuf::from(r"C:\local").join("charlotte"));
+    }
+
+    #[test]
+    fn all_xdg_set_works_without_home() {
+        let paths = resolve(
+            Platform::Linux,
+            &[
+                ("XDG_CONFIG_HOME", "/xdg/config"),
+                ("XDG_DATA_HOME", "/xdg/data"),
+                ("XDG_CACHE_HOME", "/xdg/cache"),
+                ("XDG_STATE_HOME", "/xdg/state"),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(paths.config_dir, PathBuf::from("/xdg/config/charlotte"));
+        assert_eq!(paths.data_dir, PathBuf::from("/xdg/data/charlotte"));
+    }
+
+    #[test]
+    fn relative_xdg_variable_is_ignored() {
+        let paths = resolve(
+            Platform::Linux,
+            &[("HOME", "/home/u"), ("XDG_CONFIG_HOME", "relative/config")],
+        )
+        .unwrap();
+
+        assert_eq!(paths.config_dir, PathBuf::from("/home/u/.config/charlotte"));
     }
 
     #[test]

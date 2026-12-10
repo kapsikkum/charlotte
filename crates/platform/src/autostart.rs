@@ -78,10 +78,12 @@ mod linux {
     impl XdgAutostart {
         /// Use the real user configuration directory.
         pub fn new() -> io::Result<Self> {
-            let base = match std::env::var("XDG_CONFIG_HOME") {
-                Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
+            let base = match absolute_env("XDG_CONFIG_HOME") {
+                Some(value) => value,
                 _ => match std::env::var("HOME") {
-                    Ok(home) if !home.trim().is_empty() => PathBuf::from(home).join(".config"),
+                    Ok(home) if !home.trim().is_empty() => {
+                        PathBuf::from(home.trim()).join(".config")
+                    }
                     _ => {
                         return Err(io::Error::new(
                             io::ErrorKind::NotFound,
@@ -145,7 +147,56 @@ mod linux {
     fn entry_exec(text: &str) -> Option<PathBuf> {
         text.lines()
             .find_map(|line| line.strip_prefix("Exec="))
-            .map(|value| PathBuf::from(value.trim()))
+            .map(|value| PathBuf::from(unquote_exec(value.trim())))
+    }
+
+    fn unquote_exec(value: &str) -> String {
+        let inner = value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(value);
+        if inner == value && !value.starts_with('"') {
+            return inner.to_owned();
+        }
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => match chars.next() {
+                    Some(escaped) => out.push(escaped),
+                    None => out.push('\\'),
+                },
+                '%' => match chars.next() {
+                    Some('%') => out.push('%'),
+                    Some(other) => {
+                        out.push('%');
+                        out.push(other);
+                    }
+                    None => out.push('%'),
+                },
+                _ => out.push(ch),
+            }
+        }
+        out
+    }
+
+    fn absolute_env(name: &str) -> Option<PathBuf> {
+        let value = std::env::var_os(name)?;
+        let path = PathBuf::from(value);
+        if !path.is_absolute() {
+            return None;
+        }
+        match path.to_str() {
+            Some(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(trimmed))
+                }
+            }
+            None => Some(path),
+        }
     }
 }
 
@@ -154,15 +205,20 @@ pub use linux::XdgAutostart;
 
 #[cfg(target_os = "linux")]
 fn desktop_entry(exe: &Path) -> String {
+    let quoted = exe
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Charlotte\n\
          Comment=Device control for mice and keyboards\n\
-         Exec={}\n\
+         Exec=\"{quoted}\"\n\
          Terminal=false\n\
-         X-GNOME-Autostart-enabled=true\n",
-        exe.display()
+         X-GNOME-Autostart-enabled=true\n"
     )
 }
 
@@ -221,7 +277,7 @@ fn reg_output(args: &[&str]) -> io::Result<std::process::Output> {
 impl Autostart for RunKeyAutostart {
     fn enable(&self) -> io::Result<()> {
         let exe = std::env::current_exe()?;
-        let exe = exe.to_string_lossy();
+        let quoted = format!("\"{}\"", exe.display());
         reg_output(&[
             "add",
             &self.key,
@@ -230,7 +286,7 @@ impl Autostart for RunKeyAutostart {
             "/t",
             "REG_SZ",
             "/d",
-            &exe,
+            &quoted,
             "/f",
         ])?;
         Ok(())
@@ -245,10 +301,14 @@ impl Autostart for RunKeyAutostart {
     }
 
     fn is_enabled(&self) -> io::Result<bool> {
-        match reg_output(&["query", &self.key, "/v", &self.value_name]) {
-            Ok(_) => Ok(true),
-            Err(_) => Ok(false),
-        }
+        let Ok(output) = reg_output(&["query", &self.key, "/v", &self.value_name]) else {
+            return Ok(false);
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return Ok(false);
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(text.contains(&exe.display().to_string()))
     }
 }
 
@@ -272,7 +332,7 @@ mod tests {
         assert!(text.contains("Terminal=false\n"));
         assert!(text.contains("X-GNOME-Autostart-enabled=true\n"));
         let exe = std::env::current_exe().unwrap();
-        assert!(text.contains(&format!("Exec={}\n", exe.display())));
+        assert!(text.contains(&format!("Exec=\"{}\"\n", exe.display())));
         assert!(autostart.is_enabled().unwrap());
     }
 
