@@ -409,6 +409,11 @@ pub struct DeviceInfo {
     /// Module-shipped SVG path or inline markup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wireframe: Option<String>,
+    /// Optional device class hint for icons: `laptop`, `keyboard`, `mouse`,
+    /// `headset` or `microphone`. Unknown strings are preserved; the host falls
+    /// back to its own guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
     #[serde(default)]
     pub panels: Vec<Panel>,
     #[serde(default)]
@@ -586,6 +591,7 @@ mod tests {
             unit_id: Some("unit-1".to_owned()),
             transport: Transport::Receiver { slot: 2 },
             wireframe: None,
+            class: None,
             panels: vec![Panel {
                 id: "lighting".to_owned(),
                 label: "Lighting".to_owned(),

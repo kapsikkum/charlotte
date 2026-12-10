@@ -1,0 +1,19 @@
+[package]
+name = "razer-keyboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "razer_keyboard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "razer-keyboard"
+path = "src/main.rs"
+
+[dependencies]
+charlotte-codecs = { path = "../../crates/codecs" }
+charlotte-device-core = { path = "../../crates/device-core" }
+charlotte-hid = { path = "../../crates/hid" }
+serde_json = { workspace = true }
