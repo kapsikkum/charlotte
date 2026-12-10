@@ -224,6 +224,9 @@ pub fn parse_zone(requested: u8, reply: &[u8]) -> Result<LedZone, HidppError> {
     if reply.len() < 5 {
         return Err(HidppError::Short);
     }
+    if reply[0] != 0 && reply[0] != requested {
+        return Err(HidppError::Short);
+    }
     Ok(LedZone {
         index: if reply[0] == 0 { requested } else { reply[0] },
         location: u16::from_be_bytes([reply[1], reply[2]]),
@@ -326,6 +329,13 @@ pub fn encode_set(zone: u8, effect: &LedEffect) -> Result<Vec<u8>, HidppError> {
     Ok(params)
 }
 
+/// Encode a `setZoneEffect` payload with an explicit persist byte.
+fn encode_set_persist(zone: u8, effect: &LedEffect, persist: bool) -> Result<Vec<u8>, HidppError> {
+    let mut params = encode_set(zone, effect)?;
+    *params.last_mut().ok_or(HidppError::Short)? = u8::from(persist);
+    Ok(params)
+}
+
 /// Read every zone and its current effect.
 ///
 /// Zones whose description or effect reply does not parse are skipped. When no
@@ -355,15 +365,34 @@ pub fn read<T: HidppTransport>(device: &mut Device<T>) -> Result<LedState, Hidpp
 }
 
 /// Write one zone effect and return the effect the device reads back.
+///
+/// The zone is probed first: the persist byte is `1` only when the zone
+/// reports a non-zero persistency capability, else `0`. A read-back that does
+/// not match the written effect is a [`HidppError::Verify`] error.
 pub fn set<T: HidppTransport>(
     device: &mut Device<T>,
     zone: u8,
     effect: &LedEffect,
 ) -> Result<LedEffect, HidppError> {
-    let params = encode_set(zone, effect)?;
+    let info = zone_info(device, zone)?;
+    let params = encode_set_persist(zone, effect, info.persistency != 0)?;
     device.call(FEATURE_ID, 0x03, &params)?;
     let reply = device.call(FEATURE_ID, 0x0e, &[zone])?;
-    parse_effect(zone, &reply)
+    let actual = parse_effect(zone, &reply)?;
+    let expected_intensity = match effect.mode {
+        mode::OFF => 0,
+        _ => normalize_intensity(effect.intensity),
+    };
+    if actual.mode != effect.mode
+        || actual.color != effect.color
+        || actual.period != effect.period
+        || actual.intensity != expected_intensity
+    {
+        return Err(HidppError::Verify(format!(
+            "lighting read-back for zone {zone} does not match written effect"
+        )));
+    }
+    Ok(actual)
 }
 
 #[cfg(test)]
@@ -443,6 +472,31 @@ mod tests {
         .unwrap();
         assert_eq!(breath.intensity, 70);
         assert_eq!(breath.period, 3000);
+    }
+
+    #[test]
+    fn persist_byte_follows_the_capability() {
+        let effect = LedEffect::fixed(color());
+        assert_eq!(encode_set_persist(0, &effect, true).unwrap()[12], 1);
+        assert_eq!(encode_set_persist(0, &effect, false).unwrap()[12], 0);
+    }
+
+    #[test]
+    fn zone_reply_for_a_different_zone_is_rejected() {
+        assert_eq!(
+            parse_zone(1, &[0, 0x00, 0x02, 3, 1]),
+            Ok(LedZone {
+                index: 1,
+                location: 2,
+                effect_count: 3,
+                persistency: 1,
+            })
+        );
+        assert_eq!(
+            parse_zone(1, &[2, 0x00, 0x02, 3, 1]),
+            Err(HidppError::Short)
+        );
+        assert_eq!(parse_zone(1, &[1, 0x00, 0x02, 3, 1]).unwrap().index, 1);
     }
 
     #[test]

@@ -139,11 +139,13 @@ pub fn encode_set(sensor: u8, dpi: u16) -> [u8; 3] {
 }
 
 /// Set sensor 0's DPI and return what the device reads back.
+///
+/// The probed range is required: if the list call fails nothing is written.
+/// After the write the value is read back; a read-back that still differs from
+/// the quantised value after the retries is a [`HidppError::Verify`] error,
+/// never a silent success.
 pub fn set<T: HidppTransport>(device: &mut Device<T>, dpi: u16) -> Result<u16, HidppError> {
-    let clamped = match list(device, 0) {
-        Ok(range) => range.quantise(dpi),
-        Err(_) => dpi,
-    };
+    let clamped = list(device, 0)?.quantise(dpi);
     device.call(FEATURE_ID, 0x03, &encode_set(0, clamped))?;
     let mut current = clamped;
     for attempt in 0..3 {
@@ -153,10 +155,12 @@ pub fn set<T: HidppTransport>(device: &mut Device<T>, dpi: u16) -> Result<u16, H
         let reply = device.call(FEATURE_ID, 0x02, &[0x00])?;
         current = parse_dpi(&reply)?.0;
         if current == clamped {
-            break;
+            return Ok(current);
         }
     }
-    Ok(current)
+    Err(HidppError::Verify(format!(
+        "dpi read-back {current} does not match written {clamped}"
+    )))
 }
 
 #[cfg(test)]

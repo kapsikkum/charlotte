@@ -7,8 +7,10 @@ use librazer::transport::HidTransport;
 /// A librazer [`HidTransport`] answered by a closure. The command layer is the
 /// only validation above the seam, so a response only needs the right arg bytes
 /// (librazer's own `MockTransport` documents the same contract).
+type Responder = Box<dyn Fn(&Packet) -> Result<Packet>>;
+
 pub struct ScriptedTransport {
-    responder: Box<dyn Fn(&Packet) -> Result<Packet>>,
+    responder: Responder,
 }
 
 impl ScriptedTransport {

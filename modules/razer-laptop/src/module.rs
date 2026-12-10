@@ -229,11 +229,11 @@ impl Module {
                             continue;
                         }
                         Err(error) => {
-                            // A transient EC failure must not kill the host's
-                            // event loop; report no events and let it retry.
+                            // Surface a dead EC as a module error (handled like
+                            // read/apply) instead of masking it as a timeout.
                             eprintln!("razer-laptop: event poll failed: {error}");
                             device.last_poll = Instant::now();
-                            return Ok(protocol::timeout_response());
+                            return Err(error);
                         }
                     }
                 }
