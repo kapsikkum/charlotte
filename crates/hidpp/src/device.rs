@@ -311,8 +311,28 @@ impl<T: HidppTransport> Device<T> {
         features::legacy_led::set(self, on)
     }
 
-    /// Reprogrammable controls (`0x1b04`), read-only.
+    /// Reprogrammable controls (`0x1b04`).
     pub fn controls(&mut self) -> Result<Vec<features::controls::Control>, HidppError> {
         features::controls::read(self)
+    }
+
+    /// Current reporting state of one control (`0x1b04` fn 2).
+    pub fn control_reporting(
+        &mut self,
+        cid: u16,
+    ) -> Result<features::controls::Reporting, HidppError> {
+        features::controls::reporting(self, cid)
+    }
+
+    /// Remap one control to another control's native action (`0x1b04` fn 3)
+    /// and return the reporting state read back from the device. Pass the
+    /// control's own id (or 0) to restore its default action.
+    pub fn set_control_mapping(
+        &mut self,
+        cid: u16,
+        mapped_to: u16,
+    ) -> Result<features::controls::Reporting, HidppError> {
+        let controls = features::controls::read(self)?;
+        features::controls::set_mapped(self, &controls, cid, mapped_to)
     }
 }
