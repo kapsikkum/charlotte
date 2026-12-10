@@ -94,8 +94,11 @@ jobs:
             tail -3 /tmp/makepkg.log | tr '\n' ' ' | tr -d '\r' | cut -c1-300 | while read -r line; do
               [ -n "$line" ] && echo "::error title=arch tail::$line"
             done
-            grep -m3 -iE 'error|failed|panicked|no such|permission denied|cannot' /tmp/makepkg.log | while read -r line; do
-              echo "::error title=arch grep::$(echo "$line" | tr -d '\r' | cut -c1-300)"
+            grep -m3 -E '^error(\[|:)' /tmp/makepkg.log | while read -r line; do
+              echo "::error title=arch cargo::$(echo "$line" | tr -d '\r' | cut -c1-300)"
+            done
+            grep -m2 -E '^\s*-->' /tmp/makepkg.log | while read -r line; do
+              echo "::error title=arch where::$(echo "$line" | tr -d '\r' | cut -c1-300)"
             done
           fi
           exit $rc
