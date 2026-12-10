@@ -25,6 +25,8 @@ pub enum HidppError {
     Error(u8),
     /// The feature or function is not supported by this device.
     Unsupported,
+    /// A write was accepted but reading it back did not return what was written.
+    Verify(String),
 }
 
 impl fmt::Display for HidppError {
@@ -36,6 +38,7 @@ impl fmt::Display for HidppError {
             Self::Short => f.write_str("HID++ reply was too short or malformed"),
             Self::Error(code) => write!(f, "HID++ error reply {code:#04x}"),
             Self::Unsupported => f.write_str("feature or function not supported"),
+            Self::Verify(message) => write!(f, "write verification failed: {message}"),
         }
     }
 }

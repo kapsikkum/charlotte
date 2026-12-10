@@ -5,8 +5,9 @@
 //! the resulting feature index is cached for the life of the handle.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use charlotte_codecs::hidpp::{DEVICE_INDEX_RECEIVER, FEATURE_INDEX_ERROR, Report};
+use charlotte_codecs::hidpp::{DEVICE_INDEX_RECEIVER, Report};
 
 use crate::HidppError;
 use crate::HidppTransport;
@@ -20,6 +21,10 @@ pub const FEATURE_TIMEOUT_MS: i32 = 1000;
 
 /// Timeout used for the root ping during index detection, in milliseconds.
 pub const PING_TIMEOUT_MS: i32 = 250;
+
+/// Most unrelated frames one request skips before giving up, so a flood of
+/// traffic from another program cannot keep a call spinning.
+const MAX_SKIPPED_FRAMES: usize = 64;
 
 /// One resolved HID++ 2.0 feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,11 +110,13 @@ impl<T: HidppTransport> Device<T> {
             [0x00, 0x00, mark],
         )
         .map_err(|_| HidppError::Short)?;
-        let reply = self.transport.request(&report.encode(), PING_TIMEOUT_MS)?;
-        let reply = Report::parse(&reply).map_err(|_| HidppError::Short)?;
-        if reply.feature_index() != 0 || reply.params().len() < 3 || reply.params()[2] != mark {
-            return Err(HidppError::NoReply);
-        }
+        let sent_id = report.id_byte();
+        let reply = self.exchange(&report, PING_TIMEOUT_MS, HidppError::NoReply, |reply| {
+            reply.feature_index() == 0
+                && reply.id_byte() == sent_id
+                && reply.params().len() >= 3
+                && reply.params()[2] == mark
+        })?;
         Ok((reply.params()[0], reply.params()[1]))
     }
 
@@ -157,21 +164,61 @@ impl<T: HidppTransport> Device<T> {
         let software_id = self.next_software_id();
         let report = Report::new(self.index, feature_index, function, software_id, params)
             .map_err(|_| HidppError::Short)?;
-        let reply = self.transport.request(&report.encode(), self.timeout_ms)?;
-        let reply = Report::parse(&reply).map_err(|_| HidppError::Short)?;
-        if reply.device_index() != self.index {
-            return Err(HidppError::NoReply);
-        }
-        if reply.feature_index() == FEATURE_INDEX_ERROR {
-            // 2.0 error frame: [report, device, 0xff, feature, fn|swid, code].
+        let sent_id = report.id_byte();
+        let reply = self.exchange(&report, self.timeout_ms, HidppError::Short, |reply| {
+            if reply.is_error_reply() {
+                // 2.0 error frame: [report, device, 0xff, feature, fn|swid, code].
+                // It answers us when it names our feature and our fn|swid.
+                reply.id_byte() == feature_index && reply.param(0) == Some(sent_id)
+            } else {
+                reply.feature_index() == feature_index && reply.id_byte() == sent_id
+            }
+        })?;
+        if reply.is_error_reply() {
             // `params()` starts at the fn|swid byte, so the code is index 1.
             let code = reply.params().get(1).copied().ok_or(HidppError::Short)?;
             return Err(HidppError::from_protocol_byte(code));
         }
-        if reply.feature_index() != feature_index {
-            return Err(HidppError::Short);
-        }
         Ok(reply.params().to_vec())
+    }
+
+    /// Send `report` and return the frame that answers it.
+    ///
+    /// A hidraw node hands every report to every open handle, so the frame read
+    /// after a write can be a notification, a late reply to an earlier request,
+    /// or another program's answer. A frame only counts when `is_reply`
+    /// accepts it; everything else is skipped and reading continues until the
+    /// timeout. If nothing matching arrives, the error is `mismatch` when some
+    /// frame for this device was skipped, [`HidppError::Short`] when one did not
+    /// parse, and [`HidppError::NoReply`] otherwise.
+    fn exchange(
+        &mut self,
+        report: &Report,
+        timeout_ms: i32,
+        mismatch: HidppError,
+        is_reply: impl Fn(&Report) -> bool,
+    ) -> Result<Report, HidppError> {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(0) as u64);
+        let mut raw = self.transport.request(&report.encode(), timeout_ms)?;
+        let mut fallback = HidppError::NoReply;
+        for _ in 0..MAX_SKIPPED_FRAMES {
+            match Report::parse(&raw) {
+                Err(_) => fallback = HidppError::Short,
+                Ok(frame) if frame.device_index() != self.index => {}
+                Ok(frame) if is_reply(&frame) => return Ok(frame),
+                Ok(_) => fallback = mismatch.clone(),
+            }
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32;
+            raw = match self.transport.next_report(self.index, remaining) {
+                Ok(next) => next,
+                Err(HidppError::NoReply) => return Err(fallback),
+                Err(error) => return Err(error),
+            };
+        }
+        Err(fallback)
     }
 
     /// Call a function on a feature id, resolving it first.
