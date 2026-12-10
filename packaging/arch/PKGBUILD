@@ -26,9 +26,8 @@ build() {
   cd "$startdir"
   # zstd-sys probes pkg-config with statik(true); Arch's ld.lld searches static
   # archives single-pass before the rlibs referencing them, leaving
-  # ZSTD_* undefined. Force-keep a dynamic -lzstd (--as-needed would drop it
-  # at its early position in the link line) so the shared lib resolves them.
-  export RUSTFLAGS="${RUSTFLAGS} -C link-arg=-Wl,--no-as-needed,-lzstd,--as-needed"
+  # ZSTD_* undefined. GNU ld (bfd) rescans archives, so link with it here.
+  export RUSTFLAGS="${RUSTFLAGS} -C link-arg=-fuse-ld=bfd"
   cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
   install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
   install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
