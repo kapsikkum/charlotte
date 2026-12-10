@@ -21,18 +21,14 @@ depends=(
 makedepends=('cargo' 'rust' 'pkgconf' 'zstd')
 source=()
 sha256sums=()
+# makepkg enables -flto by default, which compiles the bundled C sources
+# (ring, zstd) into GCC LTO bitcode. The linkers cannot read those members
+# without the LTO plugin, which shows up as bogus undefined symbols
+# (ZSTD_decompressStream, ring_core_*__*). Disable LTO for this package.
+options=('!lto')
 
 build() {
   cd "$startdir"
-  # ld.lld searches static archives single-pass; zstd-sys/ring-sys archives
-  # can precede the rlibs referencing them (undefined ZSTD_*/ring_core_*).
-  # The wrapper opens --start-group after -Wl,-Bstatic so archives rescan.
-  install -Dm755 packaging/arch/gcc-wrapper.py "$srcdir/gcc-wrapper.py"
-  export RUSTFLAGS="${RUSTFLAGS} -C linker=$srcdir/gcc-wrapper.py"
-  # Link system zstd dynamically: zstd-sys probes pkg-config (statik, but
-  # Arch ships no libzstd.a so it falls back to dynamic) instead of the
-  # bundled archive, whose decompress member ld.lld misses on Arch.
-  export ZSTD_SYS_USE_PKG_CONFIG=1
   cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
   install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
   install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
