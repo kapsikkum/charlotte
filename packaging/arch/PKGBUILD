@@ -29,6 +29,10 @@ build() {
   # The wrapper opens --start-group after -Wl,-Bstatic so archives rescan.
   install -Dm755 packaging/arch/gcc-wrapper.py "$srcdir/gcc-wrapper.py"
   export RUSTFLAGS="${RUSTFLAGS} -C linker=$srcdir/gcc-wrapper.py"
+  # Link system zstd dynamically: zstd-sys probes pkg-config (statik, but
+  # Arch ships no libzstd.a so it falls back to dynamic) instead of the
+  # bundled archive, whose decompress member ld.lld misses on Arch.
+  export ZSTD_SYS_USE_PKG_CONFIG=1
   cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
   install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
   install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop

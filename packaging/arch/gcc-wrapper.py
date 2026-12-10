@@ -41,7 +41,6 @@ def main():
         if arg == "-o" and i + 1 < len(args):
             output = os.path.basename(args[i + 1])
             break
-    print("WRAPMODE:output=%s direct=%s" % (output, output == "charlotte"), file=sys.stderr)
     if output != "charlotte":
         os.execvp("cc", ["cc"] + args)
     crt = crt_files()
@@ -55,15 +54,14 @@ def main():
     while i < len(args):
         arg = args[i]
         i += 1
-        if arg in ("-m64", "-nodefaultlibs", "-lgcc_s") or arg.startswith("-fuse-ld="):
+        if arg in ("-m64", "-nodefaultlibs", "-lgcc_s") or arg.startswith("-fuse-ld=") or arg.startswith("-B/"):
             continue
         if arg.startswith("-Wl,"):
             out += arg[4:].split(",")
             continue
         base = os.path.basename(arg)
-        if base.startswith("libzstd_sys-") and base.endswith(".rlib"):
+        if base.endswith(".rlib") and base.startswith(("libzstd_sys-", "libring-")):
             out += ["--whole-archive", arg, "--no-whole-archive"]
-            print("WRAPWA:matched:%s" % base, file=sys.stderr)
         else:
             out.append(arg)
     def print_file_name(name):
