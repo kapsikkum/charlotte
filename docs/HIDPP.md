@@ -32,7 +32,9 @@ fn request(&mut self, report: &[u8], timeout_ms: i32) -> Result<Vec<u8>, HidppEr
 The implementation for `charlotte_hid::Handle` writes the framed report with
 `Handle::write`, then reads with `Handle::read_timeout` until a report with the
 same device index arrives or the timeout expires. Reports for other receiver
-slots are ignored. `timeout_ms = 0` polls once.
+slots are ignored. `timeout_ms = 0` polls once. The same `read_timeout` path
+backs `next_report`, which reads a report without sending anything; that is
+how unsolicited notifications are awaited (see §3).
 
 Feature requests use a rolling software id `1..=0x0f`. A reply whose feature
 index is `0xff` is an error reply; parameter byte 2 is the HID++ error code.
@@ -177,6 +179,30 @@ Used only when `0x8070` is absent.
 - Read-only in this module. `setCidReporting` is deliberately not implemented
   because the mapping/divert layout is not certain enough to write safely.
 
+### Notifications (unsolicited reports)
+
+Replies echo the request's software id (`1..=0xf`); a report whose software
+id is `0` is a notification, with the event function id in the high nibble.
+`Device::next_notification(timeout_ms)` reads such frames with a timeout,
+skipping replies, error frames, other devices' traffic and undecoded
+layouts. Notifications that arrive while a request is in flight are stashed
+(bounded at 32) and drained before new transport reads, so they are not lost
+between requests.
+
+Decoded layouts, and only these:
+
+| Feature | Event fn | Payload |
+|---|---|---|
+| `0x1004` UNIFIED_BATTERY | 0 | `[level, level_flags, status]`, same as the fn-1 read; status must be `0..=7` |
+| `0x1000` BATTERY_STATUS | 0 | `[level, next_level, status]`; zero level is `0` discharging, `100` full, unknown otherwise |
+| `0x1d4b` WIRELESS_DEVICE_STATUS | 0 | `[status, request, reason]` broadcast bytes, kept raw; `status` `1` means reconnecting |
+| `0x1b04` REPROG_CONTROLS_V4 | 0 | four big-endian control ids currently held down (`0` = empty slot) |
+
+`0x1b04` raw-XY (fn 1), analytics-key (fn 2) and raw-wheel (fn 4) events only
+occur while a control is diverted, which this stack never enables, so they
+are not decoded. A frame whose payload does not validate is dropped, never
+surfaced as a guessed value.
+
 ## 4. Static descriptor table
 
 `charlotte_hidpp::descriptor` contains only the data the device cannot provide.
@@ -238,18 +264,35 @@ values return `rejected`; transport failures return `busy`.
 `apply` accepts a subset of zones and writes only those; the returned `actual`
 and the follow-up `state` contain every zone read back from the device.
 
-`events` long-polls with the requested timeout. Battery is polled at most once
-per 5 seconds; if level or charging changed, a `battery` event is returned,
-otherwise the reply is `{"timeout":true}`.
+`events` waits for a real notification first (§3), for up to the requested
+`timeout_ms`. Battery notifications update the tracked battery state and are
+returned as a `battery` event when level or charging changed; wireless
+status broadcasts become `connection` events and diverted-button events
+become `buttons` events. When no notification arrives within the timeout
+and the 5-second battery poll interval has elapsed, the battery is polled
+as a fallback (with time reserved inside the wait so the reply stays within
+the host's timeout plus its 2 s grace); a changed reading returns a `battery`
+event carrying `"source":"poll"` instead of `"source":"notification"`.
+Nothing arriving answers `{"timeout":true}`.
 
 ## 6. Not implemented / unverified
 
 - No HID++ 1.0 support, no receiver pairing, no slot walk beyond `0x00`/`0xff`.
+  Walking receiver slots `1..6` is not a small extension of index detection:
+  each numbered slot is a separate device index behind a receiver, so it
+  needs receiver enumeration plus a per-slot root ping, and getting it wrong
+  means probing slots with no device paired. Until a receiver-attached
+  device is available to verify against, slots stay undiscovered rather
+  than guessed.
 - No `0x8081` per-key lighting, `0x8060` report rate, onboard profiles, macros,
   EQ/audio, or firmware updates.
-- No HID++ notification reading on the interrupt pipe. `events` polls battery as
-  a fallback; real notifications are not parsed.
+- Notifications are decoded only for the layouts in §3; other event
+  functions (including `0x1b04` raw-XY/analytics/raw-wheel, which need
+  diversion this stack never enables) are skipped, not guessed.
 - No store-and-forward retry policy. One request is in flight per device.
-- Nothing in this crate has run against a real G502 X, G512 or G933. The
-  `/dev/hidraw*` nodes on the development host are root-only, so the build and
-  tests use a fake transport.
+- Verified on hardware 2026-12-10: the module `events` op on a wired
+  G502 X (`046d:c099`) and G512 (`046d:c33c`) answers within the requested
+  timeout with `{"timeout":true}` when idle. Both wired units report no
+  battery feature, so no battery notification or fallback poll was
+  exercised on hardware; notification decoding is covered by scripted
+  frames. The G933 node (`/dev/hidraw4`) was root-only at the time.
