@@ -2,6 +2,7 @@
 
 use charlotte_codecs::hidpp::Report;
 use charlotte_hidpp::features::battery::{self, BatteryStatus};
+use charlotte_hidpp::features::controls::{self, Control, Reporting};
 use charlotte_hidpp::features::dpi;
 use charlotte_hidpp::features::lighting::{self, LedEffect, Rgb};
 use charlotte_hidpp::{Device, HidppError, HidppTransport};
@@ -416,6 +417,152 @@ fn dpi_set_survives_another_program_talking_to_the_mouse() {
 }
 
 // ---------------------------------------------------------------------------
+// 0x1b04 REPROG_CONTROLS_V4 setCidReporting. Frames pinned byte-for-byte:
+// fn 2 reads [cid] -> [cid, flags, remapped, flags_high]; fn 3 writes
+// [cid, flags|valids, remap] and echoes the request. Feature index 5.
+// ---------------------------------------------------------------------------
+
+/// A three-row control table: 0x53 (g1, may target g2|g3), 0x56 (g2), 0x57 (g3).
+fn control_rows() -> Vec<Vec<u8>> {
+    vec![
+        vec![0x00, 0x53, 0x00, 0x53, 0x7b, 0x00, 0x01, 0x06, 0x00],
+        vec![0x00, 0x56, 0x00, 0x56, 0x71, 0x00, 0x02, 0x00, 0x00],
+        vec![0x00, 0x57, 0x00, 0x57, 0x71, 0x00, 0x03, 0x00, 0x00],
+    ]
+}
+
+#[test]
+fn control_remap_writes_echoed_frame_and_reads_back() {
+    let rows = control_rows();
+    let set_params = controls::encode_set_reporting(0x0053, 0x2a, 0x0057);
+    let fake = Fake::new(vec![
+        (
+            request(0, 0, 0, 1, &[0x1b, 0x04]),
+            reply(0, 0, 0, 1, &[5, 0, 3]),
+        ),
+        (request(0, 5, 0, 2, &[]), reply(0, 5, 0, 2, &[3])),
+        (request(0, 5, 1, 3, &[0]), reply(0, 5, 1, 3, &rows[0])),
+        (request(0, 5, 1, 4, &[1]), reply(0, 5, 1, 4, &rows[1])),
+        (request(0, 5, 1, 5, &[2]), reply(0, 5, 1, 5, &rows[2])),
+        (
+            request(0, 5, 2, 6, &[0x00, 0x53]),
+            reply(0, 5, 2, 6, &[0x00, 0x53, 0x00, 0x00, 0x00, 0x00]),
+        ),
+        (
+            request(0, 5, 3, 7, &set_params),
+            reply(0, 5, 3, 7, &set_params),
+        ),
+        (
+            request(0, 5, 2, 8, &[0x00, 0x53]),
+            reply(0, 5, 2, 8, &[0x00, 0x53, 0x00, 0x00, 0x57, 0x00]),
+        ),
+    ]);
+    let mut device = Device::at(fake, 0x00);
+    let after = device.set_control_mapping(0x0053, 0x0057).expect("remap");
+    assert_eq!(
+        after,
+        Reporting {
+            control_id: 0x0053,
+            flags: 0,
+            mapped_to: 0x0057,
+        }
+    );
+    assert_eq!(after.effective_mapped_to(), 0x0057);
+}
+
+fn fake_table() -> Vec<Control> {
+    rows_to_controls()
+}
+
+fn rows_to_controls() -> Vec<Control> {
+    control_rows()
+        .iter()
+        .enumerate()
+        .map(|(index, row)| controls::parse_control(index as u8, row).expect("row"))
+        .collect()
+}
+
+#[test]
+fn remap_target_outside_group_mask_is_refused_without_writing() {
+    // Empty script: any device traffic fails the test.
+    let mut device = Device::at(Fake::new(vec![]), 0x00);
+    let controls = fake_table();
+    // 0x57 is in group 3; source 0x56 has group mask 0, so even itself
+    // aside, 0x57 is not a valid target for 0x56.
+    assert_eq!(
+        controls::set_mapped(&mut device, &controls, 0x0056, 0x0057),
+        Err(HidppError::Error(0x02))
+    );
+}
+
+#[test]
+fn remap_of_non_reprogrammable_control_is_unsupported() {
+    let mut device = Device::at(Fake::new(vec![]), 0x00);
+    let mut controls = fake_table();
+    controls[0].flags &= !controls::FLAG_REPROGRAMMABLE;
+    assert_eq!(
+        controls::set_mapped(&mut device, &controls, 0x0053, 0x0053),
+        Err(HidppError::Unsupported)
+    );
+}
+
+#[test]
+fn remap_echo_mismatch_is_a_verify_error() {
+    let set_params = controls::encode_set_reporting(0x0053, 0x2a, 0x0057);
+    let wrong_echo = controls::encode_set_reporting(0x0053, 0x2a, 0x0056);
+    let fake = Fake::new(vec![
+        (
+            request(0, 0, 0, 1, &[0x1b, 0x04]),
+            reply(0, 0, 0, 1, &[5, 0, 3]),
+        ),
+        (
+            request(0, 5, 2, 2, &[0x00, 0x53]),
+            reply(0, 5, 2, 2, &[0x00, 0x53, 0x00, 0x00, 0x00, 0x00]),
+        ),
+        (
+            request(0, 5, 3, 3, &set_params),
+            reply(0, 5, 3, 3, &wrong_echo),
+        ),
+    ]);
+    let mut device = Device::at(fake, 0x00);
+    let controls = fake_table();
+    let error = controls::set_mapped(&mut device, &controls, 0x0053, 0x0057)
+        .expect_err("echo mismatch must fail");
+    assert!(matches!(error, HidppError::Verify(_)), "{error}");
+}
+
+#[test]
+fn remap_read_back_mismatch_is_a_verify_error() {
+    let set_params = controls::encode_set_reporting(0x0053, 0x2a, 0x0057);
+    let still_default = [0x00, 0x53, 0x00, 0x00, 0x00, 0x00];
+    let mut script = vec![
+        (
+            request(0, 0, 0, 1, &[0x1b, 0x04]),
+            reply(0, 0, 0, 1, &[5, 0, 3]),
+        ),
+        (
+            request(0, 5, 2, 2, &[0x00, 0x53]),
+            reply(0, 5, 2, 2, &still_default),
+        ),
+        (
+            request(0, 5, 3, 3, &set_params),
+            reply(0, 5, 3, 3, &set_params),
+        ),
+    ];
+    // Three read-back attempts, all still showing the default mapping.
+    for swid in 4..=6u8 {
+        script.push((
+            request(0, 5, 2, swid, &[0x00, 0x53]),
+            reply(0, 5, 2, swid, &still_default),
+        ));
+    }
+    let mut device = Device::at(Fake::new(script), 0x00);
+    let controls = fake_table();
+    let error = controls::set_mapped(&mut device, &controls, 0x0053, 0x0057)
+        .expect_err("read-back mismatch must fail");
+    assert!(matches!(error, HidppError::Verify(_)), "{error}");
+}
+
 // Per-key lighting (`0x8080`) over a scripted transport. Page replies are
 // very-long (`0x12`) frames: 60 parameter bytes carrying the 4-byte header
 // plus up to 14 entries.
