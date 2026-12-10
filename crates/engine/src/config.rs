@@ -46,6 +46,9 @@ const KNOWN_KEYS: [&str; 5] = ["schema", "app", "profiles", "rules", "rule_overr
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Largest config file this build will read.
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Application-level settings. Unknown keys under `[app]` are not preserved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -211,6 +214,31 @@ impl Config {
     /// A corrupt file is quarantined and reported; a file with a newer schema
     /// is reported and left in place.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        match fs::metadata(path) {
+            Ok(metadata) if metadata.len() > MAX_CONFIG_BYTES => {
+                return Err(ConfigError::Io {
+                    path: path.to_owned(),
+                    source: io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "config file is {} bytes, over the {MAX_CONFIG_BYTES} byte limit",
+                            metadata.len()
+                        ),
+                    ),
+                });
+            }
+            Ok(_) => {}
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(source) => {
+                return Err(ConfigError::Io {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+        }
+
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
@@ -281,31 +309,67 @@ impl Config {
         let name = path
             .file_name()
             .map_or_else(|| FILE_NAME.into(), std::ffi::OsStr::to_owned);
-        let mut temp_name = std::ffi::OsString::from(".");
-        temp_name.push(&name);
-        temp_name.push(format!(
-            ".{}.{}.tmp",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let temp = dir.join(temp_name);
 
-        let write = || -> io::Result<()> {
-            let mut file = fs::File::create(&temp)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
+        for _ in 0..10 {
+            let mut temp_name = std::ffi::OsString::from(".");
+            temp_name.push(&name);
+            temp_name.push(format!(
+                ".{}.{}.tmp",
+                std::process::id(),
+                TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            let temp = dir.join(temp_name);
+
+            let mut file = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+            {
+                Ok(file) => file,
+                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(source) => {
+                    return Err(ConfigError::Io {
+                        path: path.to_owned(),
+                        source,
+                    });
+                }
+            };
+
+            let write_result = file
+                .write_all(text.as_bytes())
+                .and_then(|()| file.sync_all());
             drop(file);
-            fs::rename(&temp, path)
-        };
+            if let Err(source) = write_result {
+                let _ = fs::remove_file(&temp);
+                return Err(ConfigError::Io {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+            if let Err(source) = fs::rename(&temp, path) {
+                let _ = fs::remove_file(&temp);
+                return Err(ConfigError::Io {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
 
-        if let Err(source) = write() {
-            let _ = fs::remove_file(&temp);
-            return Err(ConfigError::Io {
-                path: path.to_owned(),
-                source,
-            });
+            #[cfg(unix)]
+            {
+                if let Ok(parent) = fs::File::open(dir) {
+                    let _ = parent.sync_all();
+                }
+            }
+            return Ok(());
         }
-        Ok(())
+
+        Err(ConfigError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "could not create a unique temporary config file",
+            ),
+        })
     }
 
     /// Serialize the configuration to a TOML document.
@@ -441,16 +505,35 @@ fn quarantine(path: &Path, reason: impl Into<String>) -> ConfigError {
         name
     });
 
-    // Two bad loads in the same second must not clobber each other.
-    let mut suffix = 1u32;
-    while quarantined.exists() {
+    // Two bad loads in the same second must not clobber each other: claim
+    // the destination with an exclusive placeholder before renaming onto it.
+    let mut suffix = 0u32;
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&quarantined)
+        {
+            Ok(file) => {
+                drop(file);
+                break;
+            }
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return ConfigError::Io {
+                    path: path.to_owned(),
+                    source,
+                };
+            }
+        }
+        suffix += 1;
         let mut name = path
             .file_name()
             .map_or_else(std::ffi::OsString::new, std::ffi::OsStr::to_owned);
         name.push(format!(".corrupt-{timestamp}-{suffix}"));
         quarantined = path.with_file_name(name);
-        suffix += 1;
     }
+    let _ = fs::remove_file(&quarantined);
 
     match fs::rename(path, &quarantined) {
         Ok(()) => ConfigError::Corrupt {
@@ -551,6 +634,24 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("config.toml")]);
+    }
+
+    #[test]
+    fn oversized_file_is_rejected_and_left_in_place() {
+        let dir = TempDir::new("config-oversized");
+        let path = dir.path().join("config.toml");
+        let body = vec![b'x'; (MAX_CONFIG_BYTES + 1) as usize];
+        fs::write(&path, &body).expect("write fixture");
+
+        let error = Config::load(&path).expect_err("must reject");
+        assert!(
+            matches!(error, ConfigError::Io { .. }),
+            "expected Io, got {error:?}"
+        );
+        assert_eq!(
+            fs::metadata(&path).expect("metadata").len(),
+            body.len() as u64
+        );
     }
 
     #[test]

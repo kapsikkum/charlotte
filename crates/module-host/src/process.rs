@@ -5,7 +5,7 @@ use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Extra grace on top of a module's requested long-poll timeout.
 const EVENT_GRACE: Duration = Duration::from_secs(2);
+/// Largest single stdout line accepted from a module.
+const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 /// What a spawned module said during the handshake.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,10 +55,12 @@ pub struct ProcessModule {
     manifest: ModuleManifest,
     hello: HelloInfo,
     dead: Option<String>,
+    reaped: bool,
 }
 
 enum Incoming {
     Line(String),
+    Oversize,
     Eof,
     Err(std::io::Error),
 }
@@ -91,7 +95,7 @@ impl ProcessModule {
             .take()
             .ok_or_else(|| HostError::protocol("child stdout is unavailable"))?;
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         let reader = match thread::Builder::new()
             .name(format!("module-{}", module.manifest.id))
             .spawn(move || reader_loop(stdout, tx))
@@ -115,6 +119,7 @@ impl ProcessModule {
             manifest: module.manifest.clone(),
             hello: HelloInfo::default(),
             dead: None,
+            reaped: false,
         };
         process.hello = process.handshake()?;
         Ok(process)
@@ -150,9 +155,11 @@ impl ProcessModule {
         let requires_abi = response
             .pointer("/requires/abi")
             .and_then(JsonValue::as_u64);
-        if let Some(abi) = requires_abi
-            && abi != u64::from(PROTOCOL_ABI)
-        {
+        if requires_abi != Some(u64::from(PROTOCOL_ABI)) {
+            let abi = response
+                .pointer("/requires/abi")
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "missing".to_owned());
             let message = format!("module requires abi {abi}, core speaks abi {PROTOCOL_ABI}");
             self.mark_dead(message.clone());
             return Err(HostError::protocol(message));
@@ -221,7 +228,18 @@ impl ProcessModule {
                         };
                         return Err(HostError::Module(object.into_module_error()));
                     }
+                    if !reply_shape_ok(op, &value) {
+                        let message = format!("`{op}` response is missing its expected field");
+                        self.mark_dead(message.clone());
+                        return Err(HostError::Protocol(message));
+                    }
                     return Ok(value);
+                }
+                Ok(Incoming::Oversize) => {
+                    self.mark_dead("module stdout line exceeded size limit");
+                    return Err(HostError::Protocol(format!(
+                        "`{op}` response exceeded {MAX_LINE_BYTES} bytes"
+                    )));
                 }
                 Ok(Incoming::Eof) => {
                     self.mark_dead("module closed stdout");
@@ -266,6 +284,10 @@ impl ProcessModule {
             self.dead = Some(reason.into());
         }
         let _ = self.child.kill();
+        if !self.reaped {
+            self.reaped = true;
+            let _ = self.child.wait();
+        }
     }
 
     pub fn open(&mut self, device: &str) -> Result<(), HostError> {
@@ -379,17 +401,40 @@ impl Drop for ProcessModule {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+        // Detach the reader instead of joining it: a grandchild holding the
+        // pipe open could otherwise block the join forever.
+        self.reader = None;
     }
 }
 
-fn reader_loop(stdout: ChildStdout, tx: Sender<Incoming>) {
-    let reader = BufReader::new(stdout);
-    for line in reader.lines() {
-        match line {
-            Ok(line) => {
+fn reader_loop(stdout: ChildStdout, tx: SyncSender<Incoming>) {
+    let mut reader = BufReader::new(stdout);
+    let mut buffer: Vec<u8> = Vec::new();
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {
+                if buffer.len() > MAX_LINE_BYTES {
+                    let _ = tx.send(Incoming::Oversize);
+                    return;
+                }
+                if buffer.last() == Some(&b'\n') {
+                    buffer.pop();
+                    if buffer.last() == Some(&b'\r') {
+                        buffer.pop();
+                    }
+                }
+                let line = match String::from_utf8(std::mem::take(&mut buffer)) {
+                    Ok(line) => line,
+                    Err(error) => {
+                        let _ = tx.send(Incoming::Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            error,
+                        )));
+                        return;
+                    }
+                };
                 if tx.send(Incoming::Line(line)).is_err() {
                     return;
                 }
@@ -420,6 +465,24 @@ fn command_for(entry: &Path) -> Command {
         command
     } else {
         Command::new(entry)
+    }
+}
+
+/// Minimal per-op shape check so a reply to an earlier request (or `{}`)
+/// cannot pass for the op the host is waiting on.
+fn reply_shape_ok(op: &str, value: &JsonValue) -> bool {
+    match op {
+        "enumerate" => value.get("devices").is_some_and(JsonValue::is_array),
+        "read" => value.get("state").is_some_and(JsonValue::is_object),
+        // Real modules answer `open` with `{"ok":true,"id":…}`, not `state`
+        // (docs/MODULE-PROTOCOL.md §3.3), so `ok` is the field to require.
+        "open" => value.get("ok").and_then(JsonValue::as_bool) == Some(true),
+        "apply" => value.get("actual").is_some(),
+        "events" => {
+            value.get("events").is_some_and(JsonValue::is_array)
+                || value.get("timeout").is_some_and(JsonValue::is_boolean)
+        }
+        _ => true,
     }
 }
 
