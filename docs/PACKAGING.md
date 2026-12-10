@@ -304,11 +304,20 @@ same job. The plan's import-table assertion
 appimagetool 1.9.1 installed via `install-appimagetool.sh` (digest verified
 against a fresh download) it built `Charlotte-0.1.0-x86_64.AppImage` locally;
 `sha256sum -c` passed and the AppImage ran its payload under
-`APPIMAGE_EXTRACT_AND_RUN=1`. The PowerShell script and the Inno Setup script
-were not executed: this host has no Windows, no `pwsh`, and no Inno Setup
-compiler. The deb and rpm builders were smoke-tested against a stub binary
-with `dpkg-deb` 1.23.7 and `rpmbuild` 4.20.1 (both from `nix shell` on this
-host): archives built, contents listed (modules present, mock absent). They
-were not install-tested on a Debian or Fedora system; re-check the rpm's
-macro paths (`%{_bindir}`, `%{_datadir}`) on a real RPM host, since the nix
-build resolves them under its own prefix.
+`APPIMAGE_EXTRACT_AND_RUN=1`. The CI `appimage` job and the release `linux`
+job now install that pinned tool the same way, so AppImage construction runs
+in CI and the release publishes the AppImage.
+
+- Windows portable: `packaging/windows/portable.ps1` runs in the `windows`
+  job of `.github/workflows/release.yml`, gated on a new version being
+  released (`create == 'true'`).
+- Inno Setup: no workflow runs `iscc`; the installer build has not been
+  executed in CI (`.github/workflows/ci.yml` and `release.yml` contain no
+  `iscc` step), and this host has no Windows, no `pwsh`, and no Inno Setup
+  compiler.
+- The deb and rpm builders were smoke-tested against a stub binary
+  with `dpkg-deb` 1.23.7 and `rpmbuild` 4.20.1 (both from `nix shell` on this
+  host): archives built, contents listed (modules present, mock absent). They
+  were not install-tested on a Debian or Fedora system; re-check the rpm's
+  macro paths (`%{_bindir}`, `%{_datadir}`) on a real RPM host, since the nix
+  build resolves them under its own prefix.
