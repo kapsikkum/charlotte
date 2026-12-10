@@ -82,7 +82,17 @@ def main():
             continue
         for name in sorted(names):
             if name.startswith("libring_core_") and name.endswith(".a") and "__test" not in name:
-                out.append(os.path.join(directory, name))
+                path = os.path.join(directory, name)
+                out.append(path)
+                probe = subprocess.run(
+                    ["nm", path], capture_output=True, text=True, check=False
+                ).stdout
+                hits = [ln for ln in probe.splitlines() if "OPENSSL_cpuid_setup" in ln]
+                print(
+                    "WRAPNM:%s cpuid_defs=%d first=%s"
+                    % (name, len(hits), hits[0][:120] if hits else "-"),
+                    file=sys.stderr,
+                )
     def print_file_name(name):
         found = subprocess.run(
             ["cc", "-print-file-name=" + name],

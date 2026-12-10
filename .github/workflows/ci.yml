@@ -122,6 +122,9 @@ jobs:
             grep -am3 'WRAPWA' /tmp/makepkg.clean.log | while read -r line; do
               echo "::error title=arch wa::$(echo "$line" | cut -c1-300)"
             done
+            grep -am3 'WRAPNM' /tmp/makepkg.clean.log | while read -r line; do
+              echo "::error title=arch nm::$(echo "$line" | cut -c1-300)"
+            done
             grep -am6 'ZPOS:' /tmp/makepkg.clean.log | while read -r line; do
               echo "::error title=arch zpos::$(echo "$line" | cut -c1-300)"
             done
