@@ -93,6 +93,10 @@ jobs:
             grep -am1 'WRAPDIAG:' /tmp/makepkg.log | while read -r line; do
               echo "::error title=arch diag::$(echo "$line" | cut -c1-300)"
             done
+            sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r/\n/g' /tmp/makepkg.log > /tmp/makepkg.clean.log
+            grep -am1 -A25 'error: linking with' /tmp/makepkg.clean.log | tail -n +2 | head -10 | while read -r line; do
+              echo "::error title=arch ldout::$(echo "$line" | cut -c1-300)"
+            done
             grep -am1 'RSUMMARY:' /tmp/makepkg.log | while read -r line; do
               echo "::error title=arch rsummary::$(echo "$line" | cut -c1-300)"
             done
