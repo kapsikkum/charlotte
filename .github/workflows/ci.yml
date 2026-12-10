@@ -91,14 +91,15 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then
             { echo '## makepkg failure tail'; echo '```'; tail -60 /tmp/makepkg.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            tail -3 /tmp/makepkg.log | tr '\n' ' ' | tr -d '\r' | cut -c1-300 | while read -r line; do
+            sed -e 's/\x1b\[[0-9;]*[A-Za-z]//g' -e 's/\r/\n/g' /tmp/makepkg.log > /tmp/makepkg.clean.log
+            tail -3 /tmp/makepkg.clean.log | tr '\n' ' ' | cut -c1-300 | while read -r line; do
               [ -n "$line" ] && echo "::error title=arch tail::$line"
             done
-            grep -m3 -E '^error(\[|:)' /tmp/makepkg.log | while read -r line; do
-              echo "::error title=arch cargo::$(echo "$line" | tr -d '\r' | cut -c1-300)"
+            grep -am3 -E '^error(\[|:)' /tmp/makepkg.clean.log | while read -r line; do
+              echo "::error title=arch cargo::$(echo "$line" | cut -c1-300)"
             done
-            grep -m2 -E '^\s*-->' /tmp/makepkg.log | while read -r line; do
-              echo "::error title=arch where::$(echo "$line" | tr -d '\r' | cut -c1-300)"
+            grep -am2 -E '^[[:space:]]*-->' /tmp/makepkg.clean.log | while read -r line; do
+              echo "::error title=arch where::$(echo "$line" | cut -c1-300)"
             done
           fi
           exit $rc
