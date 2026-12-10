@@ -1,8 +1,10 @@
 # HID++ 2.0 support
 
-Status: implemented against public protocol references; **nothing has been
-verified on hardware yet**. This document records what the code does, which
-function numbers it uses, and which parts are inferred.
+Status: implemented against public protocol references. Per-key lighting
+(`0x8080`) was **verified on a real G512 on 2026-12-10** (probe, one-key
+write with read-back, and restore); the rest is not yet verified on hardware.
+This document records what the code does, which function numbers it uses, and
+which parts are inferred.
 
 Crates:
 
@@ -15,13 +17,17 @@ Crates:
 
 Every frame is built with `charlotte_codecs::hidpp::Report`:
 
-| Byte | Short `0x10` | Long `0x11` |
-|---|---|---|
-| 0 | report id | report id |
-| 1 | device index | device index |
-| 2 | feature index | feature index |
-| 3 | function (high nibble) + software id (low nibble) | same |
-| 4.. | up to 3 parameters, zero padded | up to 16 parameters, zero padded |
+| Byte | Short `0x10` | Long `0x11` | Very-long `0x12` |
+|---|---|---|---|
+| 0 | report id | report id | report id |
+| 1 | device index | device index | device index |
+| 2 | feature index | feature index | feature index |
+| 3 | function (high nibble) + software id (low nibble) | same | same |
+| 4.. | up to 3 parameters, zero padded | up to 16 parameters, zero padded | up to 60 parameters, zero padded (64 bytes total) |
+
+The very-long report is additive framing: the codec picks the smallest report
+that fits the parameter list, so short/long frames are unchanged. It exists
+for `0x8080` (below), whose frames carry up to 14 keys.
 
 `charlotte-hidpp::HidppTransport` is one round trip:
 
@@ -158,6 +164,49 @@ Wire formats written:
 
 `intensity` is `1..=100`; the device treats 0 as 100, which is normalised on read.
 
+### `0x8080` PER_KEY_LIGHTING
+
+Keys are addressed by `(key_type, key_id)`: a single-bit `u16` key type and a
+`u8` key id (a USB HID usage on the keyboard key type). This is the legacy
+per-key feature; `0x8081` is a different, zone-addressed family that the G512
+does not answer.
+
+| Function | Name | Request parameters | Reply |
+|---|---|---|---|
+| 0 | `getInfo` | — | `type_flags_u16BE` at byte 0 |
+| 1 | `getKeyTypeInfo` | `key_type_u16BE` | `key_count_u16BE`, then 3 parameter bytes |
+| 2 | `getKeyColors` | `key_type_u16BE, start_index_u16BE, 0` | very-long: echoed `(key_type, start)` header, then 14 × `(key_id, R, G, B)`; `key_id 0` is padding |
+| 3 | `setKeyColors` | `key_type_u16BE, count_u16BE, count × (key_id, R, G, B)` | echoes the request; at most 14 entries per frame |
+| 5 | `flushLeds` | empty | commits the staged colours; error `0x08` (busy) is retried briefly |
+
+Function 3 payloads of more than three entries do not fit a long report, so
+they ride the very-long report; the codec selects the report size from the
+parameter count. Writes are sent one frame at a time, waiting for each reply,
+then flushed once. There is no per-key read in the `0x8081` style: function 2
+is the read-back, and a write whose read-back disagrees is a verify error.
+
+The function-1 count is informational and is **not** used as a gate: on the
+G512 it reports 104 keyboard keys and 3 indicator keys, while function 2
+lists 111 keyboard ids and 5 indicator ids. Function 2 is the authority for
+which keys exist; paging stops at the first empty page.
+
+**Verified on a G512 (`046d:c33c`, hidraw node answering at device index
+`0xff`, feature index `0x0c`, version 2), 2026-12-10:**
+
+- `0x8080` present; `0x8081` absent (root `getFeature`).
+- fn 0 flags `0x0041` (keyboard `0x01`, indicators `0x40`).
+- fn 1: keyboard count 104, indicators 3; fn 2: keyboard ids
+  `4..=101, 135..=139, 224..=231` (111), indicator ids `1..=5`, all colours
+  initially `(0,0,0)`.
+- One key (usage 4) set to `#ff00ff` via fn 3 + fn 5 read back as `#ff00ff`
+  via fn 2; the `0x8070` zone effect was byte-identical before and after.
+  The key was then restored to black and read back black.
+- Not verified: persistence across a replug (no persistence byte was observed
+  in the fn 3/fn 5 payloads), and the identities of the indicator keys.
+
+The feature is exposed only when fn 0 flags name a known key type, fn 1
+answers for it, and fn 2 lists at least one live key.
+
 ### `0x1300` LED_CONTROL (legacy)
 
 Used only when `0x8070` is absent.
@@ -184,7 +233,7 @@ Used only when `0x8070` is absent.
 | PID | Name | Class | Wireframe | DPI | Rates | Zones / layout | Buttons |
 |---|---|---|---|---|---|---|---|
 | `046d:c099` | G502 X | mouse | `wireframes/g502-x.svg` | 100..25600 step 50 | 1000/500/250/125 | logo, DPI indicator | 11 |
-| `046d:c33c` | G512 | keyboard | `wireframes/g512.svg` | — | 1000/500/250/125 | per-key 5×15 | 15 |
+| `046d:c33c` | G512 | keyboard | `wireframes/g512.svg` | — | 1000/500/250/125 | per-key 6×21 (104 keys) | 15 |
 | `046d:0a5b` | G933 | headset | `wireframes/g933.svg` | — | 1000 | left cup, right cup | 3 |
 
 An unknown Logitech PID has no entry. It is described by probed features only,
@@ -193,7 +242,10 @@ unless the device itself reports them.
 
 The DPI range, rate list, zone expectations and button counts for the three known
 PIDs are **inferred** from the vendor manifests/teardowns in
-`docs/FINDINGS-logitech.md`; none is measured on hardware.
+`docs/FINDINGS-logitech.md`; none is measured on hardware. The G512 per-key
+grid is the exception: six rows and 104 physical keys were measured from the
+device and match the wireframe key grid (see `0x8080` above), superseding an
+earlier inferred 5×15 hint.
 
 ## 5. Module mapping
 
@@ -215,6 +267,7 @@ Settings are generated only from probed features:
 | `pointer.dpi` | slider | `0x2201` |
 | `pointer.report_rate` | enum | `0x1814` |
 | `lighting.effect` | zones | `0x8070` |
+| `lighting.keys` | matrix | `0x8080`, G512 layout only |
 | `lighting.brightness` | slider | `0x1300`, only if `0x8070` absent |
 | `buttons.count` | readout | `0x1b04` |
 | `buttons.map` | buttons, read-only | `0x1b04` |
@@ -238,6 +291,16 @@ values return `rejected`; transport failures return `busy`.
 `apply` accepts a subset of zones and writes only those; the returned `actual`
 and the follow-up `state` contain every zone read back from the device.
 
+`lighting.keys` state is an object of key id → `#rrggbb` for every probed key
+that is not black; black keys are absent. Ids are key names on the G512
+(`esc`, `q`, `space`, …); probed keys with no physical key or no known
+identity use claim-free ids (`u50`, `ind1`, …) and are not in the grid.
+Unlike zones, an apply value is the complete desired map for grid keys:
+listed grid keys are written with their colour and grid keys absent from the
+map are written black (that is what the host matrix toggle-off sends).
+Non-grid keys are written only when listed. Every value is validated against
+the probed ids before anything is written, then read back.
+
 `events` long-polls with the requested timeout. Battery is polled at most once
 per 5 seconds; if level or charging changed, a `battery` event is returned,
 otherwise the reply is `{"timeout":true}`.
@@ -245,11 +308,11 @@ otherwise the reply is `{"timeout":true}`.
 ## 6. Not implemented / unverified
 
 - No HID++ 1.0 support, no receiver pairing, no slot walk beyond `0x00`/`0xff`.
-- No `0x8081` per-key lighting, `0x8060` report rate, onboard profiles, macros,
-  EQ/audio, or firmware updates.
+- No `0x8081` per-key lighting (the G512 answers `0x8080` instead; see above),
+  `0x8060` report rate, onboard profiles, macros, EQ/audio, or firmware updates.
 - No HID++ notification reading on the interrupt pipe. `events` polls battery as
   a fallback; real notifications are not parsed.
 - No store-and-forward retry policy. One request is in flight per device.
-- Nothing in this crate has run against a real G502 X, G512 or G933. The
-  `/dev/hidraw*` nodes on the development host are root-only, so the build and
-  tests use a fake transport.
+- Apart from the `0x8080` G512 verification above (and the onboard-profile
+  work recorded in the module clean-room notes), nothing has run against a
+  real G502 X, G512 or G933. Build and tests use a fake transport.

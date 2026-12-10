@@ -469,6 +469,11 @@ module refuses others with a reason.
   The `buttons` kind is editable when its value is an object
   `id → action string`; the legacy array value stays read-only.
 - Unknown setting keys and unknown value shapes must round-trip untouched.
+- A module may declare an additional setting key when the device probes for
+  it (for example a `matrix` per-key lighting setting); older hosts ignore
+  unknown keys. The HID++ very-long report (`0x12`) used inside a module to
+  carry such frames is transport framing only and adds no module-protocol
+  fields; the ABI stays 1.
 - Changing existing field meaning, removing a field, or changing the handshake is
   an ABI bump. v1 accepts only `abi = 1`.
 - The core never validates setting ranges or key names; the module does.
