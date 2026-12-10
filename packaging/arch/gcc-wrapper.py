@@ -32,6 +32,17 @@ def crt_files():
 
 def main():
     args = sys.argv[1:]
+    # Only the final `charlotte` binary link needs the direct-lld path
+    # (it is the only link pulling in zstd/ring via charlotte-core).
+    # Build scripts and module binaries keep the normal gcc driver:
+    # our crt injection makes host build-script binaries segfault on Arch.
+    output = None
+    for i, arg in enumerate(args):
+        if arg == "-o" and i + 1 < len(args):
+            output = os.path.basename(args[i + 1])
+            break
+    if output != "charlotte":
+        os.execvp("cc", ["cc"] + args)
     crt = crt_files()
     head = crt[:3]  # crt1, crti, crtbeginS (before user objects)
     if "-shared" in args:
