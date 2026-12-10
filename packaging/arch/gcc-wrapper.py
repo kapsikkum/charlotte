@@ -140,6 +140,24 @@ def main():
             "-lpthread", "-ldl", "-lutil", "-u", "ZSTD_decompressStream",
             "-u", "ring_core_0_17_14__OPENSSL_cpuid_setup"]
     out += tail_crt
+    ver = subprocess.run(
+        ["ld.lld", "--version"], capture_output=True, text=True, check=False
+    ).stdout.strip().splitlines()
+    vis = "-"
+    if extracted_objs:
+        probe = subprocess.run(
+            ["readelf", "-sW", extracted_objs[0]], capture_output=True, text=True, check=False
+        ).stdout
+        for ln in probe.splitlines():
+            if "OPENSSL_cpuid_setup" in ln and "UND" not in ln:
+                vis = ln.strip()[:100]
+                break
+    idxs = [i for i, p in enumerate(out) if p in extracted_objs]
+    print(
+        "WRAPDIAG:ver=%s idx=%s vis=%s outlen=%d"
+        % (ver[0][:70] if ver else "?", idxs, vis, len(out)),
+        file=sys.stderr,
+    )
     os.execvp("ld.lld", ["ld.lld"] + out)
 
 

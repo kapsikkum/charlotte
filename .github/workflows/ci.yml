@@ -90,6 +90,9 @@ jobs:
           su builder -c "cd '$GITHUB_WORKSPACE' && makepkg -s --noconfirm" > /tmp/makepkg.log 2>&1
           rc=$?
           if [ $rc -ne 0 ]; then
+            grep -am1 'WRAPDIAG:' /tmp/makepkg.log | while read -r line; do
+              echo "::error title=arch diag::$(echo "$line" | cut -c1-300)"
+            done
             grep -am1 'RSUMMARY:' /tmp/makepkg.log | while read -r line; do
               echo "::error title=arch rsummary::$(echo "$line" | cut -c1-300)"
             done
