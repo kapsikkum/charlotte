@@ -36,6 +36,16 @@ modules:
       - install -Dm644 packaging/linux/charlotte.desktop /app/share/applications/org.charlotte.Charlotte.desktop
       - sed -i 's/^Icon=charlotte$/Icon=org.charlotte.Charlotte/' /app/share/applications/org.charlotte.Charlotte.desktop
       - install -Dm644 design/logo.svg /app/share/icons/hicolor/scalable/apps/org.charlotte.Charlotte.svg
+      # Raster sizes too: some launchers (KDE search) and the AppStream icon
+      # cache want PNGs, not just the scalable SVG.
+      - |
+        set -e
+        for s in 48 64 128 256; do
+          mkdir -p /app/share/icons/hicolor/${s}x${s}/apps
+          rsvg-convert -w $s -h $s design/logo.svg \
+            -o /app/share/icons/hicolor/${s}x${s}/apps/org.charlotte.Charlotte.png
+        done
+      - install -Dm644 packaging/flatpak/org.charlotte.Charlotte.metainfo.xml /app/share/metainfo/org.charlotte.Charlotte.metainfo.xml
       - install -Dm644 packaging/linux/60-charlotte.rules /app/share/charlotte/60-charlotte.rules
       - mkdir -p /app/lib/charlotte/modules
       - cp -r modules/logitech-hidpp modules/razer-laptop /app/lib/charlotte/modules/

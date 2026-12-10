@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.charlotte.Charlotte</id>
+  <name>Charlotte</name>
+  <summary>Vendor-neutral control for gaming peripherals</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Charlotte configures Razer and Logitech peripherals without the vendor
+      software: no account, no telemetry, no vendor services. Device support
+      comes from small drop-in modules.
+    </p>
+  </description>
+  <icon type="stock">org.charlotte.Charlotte</icon>
+  <launchable type="desktop-id">org.charlotte.Charlotte.desktop</launchable>
+  <url type="homepage">https://github.com/kapsikkum/charlotte</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-10" />
+  </releases>
+</component>
