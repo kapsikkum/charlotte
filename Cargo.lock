@@ -4205,6 +4205,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "razer-keyboard"
+version = "0.1.0"
+dependencies = [
+ "charlotte-codecs",
+ "charlotte-device-core",
+ "charlotte-hid",
+ "serde_json",
+]
+
+[[package]]
+name = "razer-kraken"
+version = "0.1.0"
+dependencies = [
+ "charlotte-hid",
+ "serde_json",
+]
+
+[[package]]
 name = "razer-laptop"
 version = "0.1.0"
 dependencies = [

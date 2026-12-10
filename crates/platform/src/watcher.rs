@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// One device appearing or disappearing.
@@ -38,7 +39,7 @@ impl HidrawWatcher {
     /// Watch a directory, taking its current contents as the baseline.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        let known = scan_hidraw(&root);
+        let known = scan_hidraw(&root).unwrap_or_default();
         Self { root, known }
     }
 
@@ -71,7 +72,10 @@ impl HidrawWatcher {
 
 impl DeviceWatcher for HidrawWatcher {
     fn poll(&mut self) -> Vec<HotplugEvent> {
-        let current = scan_hidraw(&self.root);
+        let current = match scan_hidraw(&self.root) {
+            Ok(current) => current,
+            Err(_) => return Vec::new(),
+        };
         let events = diff(&self.known, &current);
         self.known = current;
         events
@@ -94,18 +98,21 @@ pub fn diff(previous: &BTreeSet<String>, current: &BTreeSet<String>) -> Vec<Hotp
     events
 }
 
-fn scan_hidraw(root: &Path) -> BTreeSet<String> {
+fn is_hidraw_name(name: &str) -> bool {
+    name.strip_prefix("hidraw")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn scan_hidraw(root: &Path) -> io::Result<BTreeSet<String>> {
     let mut found = BTreeSet::new();
-    let Ok(entries) = fs::read_dir(root) else {
-        return found;
-    };
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("hidraw") {
+        if is_hidraw_name(&name) {
             found.insert(entry.path().display().to_string());
         }
     }
-    found
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -185,7 +192,24 @@ mod tests {
         let mut watcher = HidrawWatcher::new(temp.path());
 
         fs::write(temp.path().join("tty1"), b"").unwrap();
+        fs::write(temp.path().join("hidrawfoo"), b"").unwrap();
+        fs::write(temp.path().join("hidraw"), b"").unwrap();
         assert!(watcher.poll().is_empty());
+    }
+
+    #[test]
+    fn scan_error_keeps_baseline() {
+        let temp = TempDir::new("watcher-error");
+        fs::write(temp.path().join("hidraw0"), b"").unwrap();
+        let mut watcher = HidrawWatcher::new(temp.path());
+        assert!(watcher.poll().is_empty());
+
+        fs::remove_dir_all(temp.path()).unwrap();
+        assert!(watcher.poll().is_empty(), "scan error must emit no events");
+
+        fs::create_dir_all(temp.path()).unwrap();
+        fs::write(temp.path().join("hidraw0"), b"").unwrap();
+        assert!(watcher.poll().is_empty(), "baseline must survive the error");
     }
 
     #[test]

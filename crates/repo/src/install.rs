@@ -4,11 +4,14 @@ use std::borrow::Cow;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
 use crate::error::RepoError;
-use crate::index::{Asset, ModuleEntry};
+use crate::index::{Asset, Index, ModuleEntry};
+use crate::revoke::is_revoked;
 use crate::verify::{PinnedKey, verify_asset, verify_asset_signature};
 
 /// Hard cap on archive entries.
@@ -41,31 +44,44 @@ pub struct Installed {
 /// system module directory.
 ///
 /// Steps:
-/// 1. Verify asset size, SHA-256, then Ed25519 signature over the exact bytes.
-/// 2. Validate id/version as safe path components.
-/// 3. Extract into `<dest_root>/.staging/<id>-<version>-<pid>` with guards.
-/// 4. Require and validate `module.toml` against `entry`.
-/// 5. Move staging to `<dest_root>/<id>/<version>/`.
-/// 6. Write `<dest_root>/<id>/state.json` via temp file + rename.
+/// 1. Require `entry` (id+version) and `asset` (SHA-256) to be listed in
+///    `index`, and `entry` not to be revoked there.
+/// 2. Verify asset size, SHA-256, then Ed25519 signature over the exact bytes.
+/// 3. Validate id/version as safe path components.
+/// 4. Extract into `<dest_root>/.staging/<id>-<version>-<unique>` with guards.
+/// 5. Require and validate `module.toml` against `entry`.
+/// 6. Move staging to `<dest_root>/<id>/<version>/`.
+/// 7. Write `<dest_root>/<id>/state.json` via temp file + rename.
 ///
-/// Asset verification happens before the staging directory exists. Any failure
-/// removes staging and leaves `state.json` untouched. If a previous directory
-/// for the same version exists it is put back on failure.
-///
-/// `now_unix` is reserved for an installed-at/state timestamp; the current
-/// `state.json` schema does not persist one.
+/// Steps 1-2 happen before any filesystem write. Any failure removes staging
+/// and leaves `state.json` untouched. If a previous directory for the same
+/// version exists it is put back on failure.
 pub fn install_archive(
     archive: &[u8],
     entry: &ModuleEntry,
     asset: &Asset,
+    index: &Index,
     pinned: &[PinnedKey],
     dest_root: &Path,
     now_unix: u64,
 ) -> Result<Installed, RepoError> {
-    let _ = now_unix;
+    let listed = index.modules.iter().any(|module| {
+        module.id == entry.id
+            && module.version == entry.version
+            && module
+                .assets
+                .iter()
+                .any(|listed_asset| listed_asset.sha256 == asset.sha256)
+    });
+    if !listed {
+        return Err(RepoError::Malformed("index.modules"));
+    }
+    if is_revoked(index, &entry.id, &entry.version).is_some() {
+        return Err(RepoError::Malformed("module.revoked"));
+    }
 
     verify_asset(archive, &asset.sha256, asset.size)?;
-    verify_asset_signature(archive, asset, pinned)?;
+    verify_asset_signature(archive, asset, pinned, now_unix)?;
 
     if !is_safe_component(&entry.id) {
         return Err(RepoError::Malformed("module.id"));
@@ -75,20 +91,37 @@ pub fn install_archive(
     }
 
     fs::create_dir_all(dest_root)?;
-    let pid = std::process::id();
-    let staging = dest_root
-        .join(".staging")
-        .join(format!("{}-{}-{}", entry.id, entry.version, pid));
-    if staging.exists() {
-        fs::remove_dir_all(&staging)?;
-    }
-    fs::create_dir_all(&staging)?;
+    let staging_parent = dest_root.join(".staging");
+    fs::create_dir_all(&staging_parent)?;
+    let staging = staging_parent.join(format!(
+        "{}-{}-{}",
+        entry.id,
+        entry.version,
+        unique_suffix()
+    ));
+    // Unique name; fail rather than remove whatever already sits there.
+    fs::create_dir(&staging)?;
 
-    let result = install_into_staging(archive, entry, dest_root, &staging, pid);
+    let result = install_into_staging(archive, entry, dest_root, &staging);
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
     result
+}
+
+/// Unpredictable-ish suffix for staging/backup/temp names within one process:
+/// pid, a process-local counter, and wall-clock nanoseconds.
+fn unique_suffix() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{}-{}-{nanos}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 fn install_into_staging(
@@ -96,7 +129,6 @@ fn install_into_staging(
     entry: &ModuleEntry,
     dest_root: &Path,
     staging: &Path,
-    pid: u32,
 ) -> Result<Installed, RepoError> {
     extract(archive, staging)?;
 
@@ -111,12 +143,9 @@ fn install_into_staging(
     let previous = read_active(&state_path)?;
 
     let target = module_root.join(&entry.version);
-    let backup = module_root.join(format!(".previous-{}-{}", entry.version, pid));
+    let backup = module_root.join(format!(".previous-{}-{}", entry.version, unique_suffix()));
     let had_target = target.exists();
     if had_target {
-        if backup.exists() {
-            fs::remove_dir_all(&backup)?;
-        }
         fs::rename(&target, &backup)?;
     }
 
@@ -175,7 +204,15 @@ fn read_active(path: &Path) -> Result<Option<String>, RepoError> {
     match fs::read(path) {
         Ok(bytes) => {
             let state: StateFile = serde_json::from_slice(&bytes)?;
-            Ok(state.active)
+            match state.active {
+                None => Ok(None),
+                Some(active) => {
+                    if !is_safe_component(&active) || semver::Version::parse(&active).is_err() {
+                        return Err(RepoError::Malformed("state.active"));
+                    }
+                    Ok(Some(active))
+                }
+            }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(RepoError::Io(err)),
@@ -190,7 +227,7 @@ fn write_state(path: &Path, active: &str, previous: Option<&str>) -> Result<(), 
     }
 
     let bytes = serde_json::to_vec(&StateOut { active, previous }).map_err(|_| RepoError::Json)?;
-    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    let tmp = path.with_extension(format!("json.tmp-{}", unique_suffix()));
     fs::write(&tmp, bytes)?;
 
     match fs::rename(&tmp, path) {

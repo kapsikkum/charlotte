@@ -202,53 +202,53 @@ pub fn read(ec: &dyn Ec) -> Result<Reading, EcError> {
 
     if profile.has("fan") {
         state.insert(caps::KEY_FAN_MODE.to_owned(), Value::from(fan_name(fan)));
-        if fan == FanMode::Manual {
-            if let Some(rpm) = optional(ec.fan_setpoint(), "fan set point") {
-                state.insert(caps::KEY_FAN_RPM.to_owned(), Value::from(i64::from(rpm)));
-            }
+        if fan == FanMode::Manual
+            && let Some(rpm) = optional(ec.fan_setpoint(), "fan set point")
+        {
+            state.insert(caps::KEY_FAN_RPM.to_owned(), Value::from(i64::from(rpm)));
         }
-        if probe.fan_actual[0] {
-            if let Some(rpm) = optional(ec.fan_actual(1), "fan 1 speed") {
-                state.insert(caps::KEY_FAN1_RPM.to_owned(), Value::from(i64::from(rpm)));
+        if probe.fan_actual[0]
+            && let Some(rpm) = optional(ec.fan_actual(1), "fan 1 speed")
+        {
+            state.insert(caps::KEY_FAN1_RPM.to_owned(), Value::from(i64::from(rpm)));
+            sensors.push(sensor(
+                "fan1",
+                "Fan 1",
+                Some("RPM"),
+                Value::from(i64::from(rpm)),
+            ));
+        }
+        if probe.fan_actual[1]
+            && let Some(rpm) = optional(ec.fan_actual(2), "fan 2 speed")
+        {
+            state.insert(caps::KEY_FAN2_RPM.to_owned(), Value::from(i64::from(rpm)));
+            sensors.push(sensor(
+                "fan2",
+                "Fan 2",
+                Some("RPM"),
+                Value::from(i64::from(rpm)),
+            ));
+        }
+        if probe.temperatures
+            && let Some(temps) = optional(ec.temperatures(), "EC temperatures")
+        {
+            if let Some(cpu) = temps.cpu_c {
+                state.insert(caps::KEY_CPU_TEMP.to_owned(), Value::from(i64::from(cpu)));
                 sensors.push(sensor(
-                    "fan1",
-                    "Fan 1",
-                    Some("RPM"),
-                    Value::from(i64::from(rpm)),
+                    "cpu_temp",
+                    "CPU temperature",
+                    Some("°C"),
+                    Value::from(i64::from(cpu)),
                 ));
             }
-        }
-        if probe.fan_actual[1] {
-            if let Some(rpm) = optional(ec.fan_actual(2), "fan 2 speed") {
-                state.insert(caps::KEY_FAN2_RPM.to_owned(), Value::from(i64::from(rpm)));
+            if let Some(gpu) = temps.gpu_c {
+                state.insert(caps::KEY_GPU_TEMP.to_owned(), Value::from(i64::from(gpu)));
                 sensors.push(sensor(
-                    "fan2",
-                    "Fan 2",
-                    Some("RPM"),
-                    Value::from(i64::from(rpm)),
+                    "gpu_temp",
+                    "GPU temperature",
+                    Some("°C"),
+                    Value::from(i64::from(gpu)),
                 ));
-            }
-        }
-        if probe.temperatures {
-            if let Some(temps) = optional(ec.temperatures(), "EC temperatures") {
-                if let Some(cpu) = temps.cpu_c {
-                    state.insert(caps::KEY_CPU_TEMP.to_owned(), Value::from(i64::from(cpu)));
-                    sensors.push(sensor(
-                        "cpu_temp",
-                        "CPU temperature",
-                        Some("°C"),
-                        Value::from(i64::from(cpu)),
-                    ));
-                }
-                if let Some(gpu) = temps.gpu_c {
-                    state.insert(caps::KEY_GPU_TEMP.to_owned(), Value::from(i64::from(gpu)));
-                    sensors.push(sensor(
-                        "gpu_temp",
-                        "GPU temperature",
-                        Some("°C"),
-                        Value::from(i64::from(gpu)),
-                    ));
-                }
             }
         }
     }
@@ -260,50 +260,48 @@ pub fn read(ec: &dyn Ec) -> Result<Reading, EcError> {
                 Value::from(i64::from(care.to_percent())),
             );
         }
-        if probe.power_source {
-            if let Some(source) = optional(ec.power_source(), "power source") {
+        if probe.power_source
+            && let Some(source) = optional(ec.power_source(), "power source")
+        {
+            state.insert(
+                caps::KEY_POWER_SOURCE.to_owned(),
+                Value::from(source.kind()),
+            );
+            if let Some(watts) = source.watts() {
                 state.insert(
-                    caps::KEY_POWER_SOURCE.to_owned(),
-                    Value::from(source.kind()),
+                    caps::KEY_CHARGER_W.to_owned(),
+                    Value::from(i64::from(watts)),
                 );
-                if let Some(watts) = source.watts() {
-                    state.insert(
-                        caps::KEY_CHARGER_W.to_owned(),
-                        Value::from(i64::from(watts)),
-                    );
-                    sensors.push(sensor(
-                        "charger_w",
-                        "Charger",
-                        Some("W"),
-                        Value::from(i64::from(watts)),
-                    ));
-                }
+                sensors.push(sensor(
+                    "charger_w",
+                    "Charger",
+                    Some("W"),
+                    Value::from(i64::from(watts)),
+                ));
             }
         }
     }
 
-    if profile.has("kbd-backlight") {
-        if let Some(raw) = optional(ec.keyboard_brightness(), "keyboard brightness") {
-            state.insert(
-                caps::KEY_BRIGHTNESS.to_owned(),
-                Value::from(i64::from(brightness_to_percent(raw))),
-            );
-        }
+    if profile.has("kbd-backlight")
+        && let Some(raw) = optional(ec.keyboard_brightness(), "keyboard brightness")
+    {
+        state.insert(
+            caps::KEY_BRIGHTNESS.to_owned(),
+            Value::from(i64::from(brightness_to_percent(raw))),
+        );
     }
-    if profile.has("kbd-lighting") {
-        if let Some(effect) = optional(ec.keyboard_effect(), "keyboard effect") {
-            if let Some(effect) = effect {
-                state.insert(
-                    caps::KEY_EFFECT.to_owned(),
-                    Value::from(effect_name(effect)),
-                );
-            }
-        }
+    if profile.has("kbd-lighting")
+        && let Some(Some(effect)) = optional(ec.keyboard_effect(), "keyboard effect")
+    {
+        state.insert(
+            caps::KEY_EFFECT.to_owned(),
+            Value::from(effect_name(effect)),
+        );
     }
-    if profile.has("lid-logo") {
-        if let Some(logo) = optional(ec.logo(), "logo") {
-            state.insert(caps::KEY_LOGO.to_owned(), Value::from(logo_name(logo)));
-        }
+    if profile.has("lid-logo")
+        && let Some(logo) = optional(ec.logo(), "logo")
+    {
+        state.insert(caps::KEY_LOGO.to_owned(), Value::from(logo_name(logo)));
     }
 
     Ok(Reading { state, sensors })
@@ -373,6 +371,10 @@ pub fn apply(ec: &dyn Ec, key: &str, requested: &Value) -> Result<Applied, EcErr
             }
             if rpm % 100 != 0 {
                 return Err(rejected(key, "must be a multiple of 100 RPM"));
+            }
+            let (_, fan) = ec.perf()?;
+            if fan != FanMode::Manual {
+                return Err(rejected(key, "requires manual fan mode"));
             }
             ec.set_fan_rpm(rpm)?;
         }

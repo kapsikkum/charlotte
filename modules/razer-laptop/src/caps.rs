@@ -304,6 +304,7 @@ pub fn device_info(ec: &dyn Ec, id: &str) -> DeviceInfo {
         unit_id: unit_id(profile),
         transport: Transport::Usb,
         wireframe: wireframe(profile.pid),
+        class: Some("laptop".to_owned()),
         panels,
         settings,
         extra: Extra::new(),

@@ -131,17 +131,29 @@ modules:
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
         sh rustup-init.sh -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
         cargo --version
-      - cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-laptop
+      - cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
       - install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
       - install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
+      - install -Dm755 target/release/razer-keyboard modules/razer-keyboard/bin/razer-keyboard
+      - install -Dm755 target/release/razer-kraken modules/razer-kraken/bin/razer-kraken
       - install -Dm755 packaging/flatpak/charlotte-wrapper.sh /app/bin/charlotte
       - install -Dm755 target/release/charlotte /app/libexec/charlotte
       - install -Dm644 packaging/linux/charlotte.desktop /app/share/applications/org.charlotte.Charlotte.desktop
       - sed -i 's/^Icon=charlotte$/Icon=org.charlotte.Charlotte/' /app/share/applications/org.charlotte.Charlotte.desktop
       - install -Dm644 design/logo.svg /app/share/icons/hicolor/scalable/apps/org.charlotte.Charlotte.svg
+      # Raster sizes too: some launchers (KDE search) and the AppStream icon
+      # cache want PNGs, not just the scalable SVG.
+      - |
+        set -e
+        for s in 48 64 128 256; do
+          mkdir -p /app/share/icons/hicolor/${s}x${s}/apps
+          rsvg-convert -w $s -h $s design/logo.svg \
+            -o /app/share/icons/hicolor/${s}x${s}/apps/org.charlotte.Charlotte.png
+        done
+      - install -Dm644 packaging/flatpak/org.charlotte.Charlotte.metainfo.xml /app/share/metainfo/org.charlotte.Charlotte.metainfo.xml
       - install -Dm644 packaging/linux/60-charlotte.rules /app/share/charlotte/60-charlotte.rules
       - mkdir -p /app/lib/charlotte/modules
-      - cp -r modules/logitech-hidpp modules/razer-laptop /app/lib/charlotte/modules/
+      - cp -r modules/logitech-hidpp modules/razer-laptop modules/razer-keyboard modules/razer-kraken /app/lib/charlotte/modules/
       - install -Dm644 modules/audio-pipewire/module.toml /app/lib/charlotte/modules/audio-pipewire/module.toml
       - install -Dm755 modules/audio-pipewire/module.py /app/lib/charlotte/modules/audio-pipewire/module.py
       - install -Dm644 modules/rode-usb/module.toml /app/lib/charlotte/modules/rode-usb/module.toml

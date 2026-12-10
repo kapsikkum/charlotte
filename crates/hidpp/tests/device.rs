@@ -6,12 +6,14 @@ use charlotte_hidpp::features::dpi;
 use charlotte_hidpp::features::lighting::{self, LedEffect, Rgb};
 use charlotte_hidpp::{Device, HidppError, HidppTransport};
 
+type Script = Vec<(Vec<u8>, Result<Vec<u8>, HidppError>)>;
+
 struct Fake {
-    script: Vec<(Vec<u8>, Result<Vec<u8>, HidppError>)>,
+    script: Script,
 }
 
 impl Fake {
-    fn new(script: Vec<(Vec<u8>, Result<Vec<u8>, HidppError>)>) -> Self {
+    fn new(script: Script) -> Self {
         Self { script }
     }
 }
@@ -78,7 +80,7 @@ fn battery_falls_back_to_function_zero() {
         ),
         (
             request(0, 4, 1, 2, &[]),
-            reply(0, 0xff, 1, 2, &[0x04, 0x01, 0x07]),
+            reply(0, 0xff, 0, 4, &[0x12, 0x01, 0x07]),
         ),
         (request(0, 4, 0, 3, &[]), reply(0, 4, 0, 3, &[55, 0, 1])),
     ]);
@@ -92,7 +94,7 @@ fn battery_falls_back_to_function_zero() {
 fn absent_feature_is_cached_and_not_re_queried() {
     let fake = Fake::new(vec![(
         request(0, 0, 0, 1, &[0x22, 0x01]),
-        reply(0, 0xff, 0, 1, &[0x00, 0x00, 0x06]),
+        reply(0, 0xff, 0, 0, &[0x01, 0x00, 0x06]),
     )]);
     let mut device = Device::at(fake, 0x00);
     assert!(matches!(device.dpi(), Err(HidppError::Unsupported)));
@@ -145,7 +147,7 @@ fn dpi_quantises_to_the_probed_range() {
 fn protocol_error_codes_are_preserved() {
     let fake = Fake::new(vec![(
         request(0, 0, 0, 1, &[0x22, 0x01]),
-        reply(0, 0xff, 0, 1, &[0x00, 0x03, 0x00]),
+        reply(0, 0xff, 0, 0, &[0x01, 0x03, 0x00]),
     )]);
     let mut device = Device::at(fake, 0x00);
     assert_eq!(
@@ -225,8 +227,9 @@ fn report_rate_get_set_maps_codes_and_reads_back() {
             reply(0, 0, 0, 1, &[9, 0, 1]),
         ),
         (request(0, 9, 1, 2, &[]), reply(0, 9, 1, 2, &[2])),
-        (request(0, 9, 2, 3, &[1]), reply(0, 9, 2, 3, &[])),
-        (request(0, 9, 1, 4, &[]), reply(0, 9, 1, 4, &[1])),
+        (request(0, 9, 0, 3, &[]), reply(0, 9, 0, 3, &[0x0f])),
+        (request(0, 9, 2, 4, &[1]), reply(0, 9, 2, 4, &[])),
+        (request(0, 9, 1, 5, &[]), reply(0, 9, 1, 5, &[1])),
     ]);
     let mut device = Device::at(fake, 0x00);
     assert_eq!(device.report_rate(), Ok(500));
@@ -243,12 +246,171 @@ fn led_effect_write_then_read_back() {
             request(0, 0, 0, 1, &[0x80, 0x70]),
             reply(0, 0, 0, 1, &[8, 0, 1]),
         ),
-        (request(0, 8, 3, 2, &params), reply(0, 8, 3, 2, &[])),
         (
-            request(0, 8, 0x0e, 3, &[0]),
-            reply(0, 8, 0x0e, 3, &[0, 1, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0]),
+            request(0, 8, 1, 2, &[0]),
+            reply(0, 8, 1, 2, &[0, 0, 1, 3, 1]),
+        ),
+        (request(0, 8, 3, 3, &params), reply(0, 8, 3, 3, &[])),
+        (
+            request(0, 8, 0x0e, 4, &[0]),
+            reply(0, 8, 0x0e, 4, &[0, 1, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0]),
         ),
     ]);
     let mut device = Device::at(fake, 0x00);
     assert_eq!(device.set_led_effect(0, &effect), Ok(effect));
+}
+
+// ---------------------------------------------------------------------------
+// Replies must answer *this* request.
+//
+// A hidraw node delivers every report to every open handle, so the frame read
+// after a write can belong to another program (a game under Wine, Solaar, a
+// second Charlotte). The frames below were captured from a G502 HERO over
+// `/dev/hidraw*`, device index 0xff, feature 0x2201 at index 0x0a.
+// ---------------------------------------------------------------------------
+
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// Real reply to somebody else's `IRoot.getFeature(0x0003)`, software id 0xE.
+const FOREIGN_ROOT_REPLY: &str = "11ff000e03000200000000000000000000000000";
+/// Real `getSensorDpi` reply (2400 current, 1000 default) for software id 5.
+const STALE_DPI_REPLY_SWID5: &str = "11ff0a2500096003e80000000000000000000000";
+
+/// One request, answered by a queue of frames the device layer may read.
+struct Queued {
+    script: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    pending: Vec<Vec<u8>>,
+}
+
+impl Queued {
+    fn new(script: Vec<(Vec<u8>, Vec<Vec<u8>>)>) -> Self {
+        Self {
+            script,
+            pending: Vec::new(),
+        }
+    }
+}
+
+impl HidppTransport for Queued {
+    fn request(&mut self, report: &[u8], _timeout_ms: i32) -> Result<Vec<u8>, HidppError> {
+        if self.script.is_empty() {
+            return Err(HidppError::NoReply);
+        }
+        let (expected, mut frames) = self.script.remove(0);
+        assert_eq!(report, expected.as_slice(), "unexpected request frame");
+        let first = frames.remove(0);
+        self.pending = frames;
+        Ok(first)
+    }
+
+    fn next_report(&mut self, _device_index: u8, _timeout_ms: i32) -> Result<Vec<u8>, HidppError> {
+        if self.pending.is_empty() {
+            Err(HidppError::NoReply)
+        } else {
+            Ok(self.pending.remove(0))
+        }
+    }
+}
+
+#[test]
+fn frames_from_other_programs_are_skipped_until_our_reply() {
+    // Our request is software id 1; the foreign root reply and a stale reply
+    // (software id 5) arrive first.
+    let ours = hex("11ff0a2100096003e80000000000000000000000");
+    let transport = Queued::new(vec![(
+        request(0xff, 0x0a, 2, 1, &[0]),
+        vec![
+            hex(FOREIGN_ROOT_REPLY),
+            hex(STALE_DPI_REPLY_SWID5),
+            ours.clone(),
+        ],
+    )]);
+    let mut device = Device::at(transport, 0xff);
+    let params = device.call_index(0x0a, 2, &[0]).expect("our reply");
+    let expected = Report::parse(&ours).expect("frame");
+    assert_eq!(params, expected.params());
+    assert_eq!(
+        charlotte_hidpp::features::dpi::parse_dpi(&params),
+        Ok((2400, 1000))
+    );
+}
+
+#[test]
+fn only_unrelated_frames_is_a_mismatch_not_a_wrong_answer() {
+    let transport = Queued::new(vec![(
+        request(0xff, 0x0a, 2, 1, &[0]),
+        vec![hex(FOREIGN_ROOT_REPLY), hex(STALE_DPI_REPLY_SWID5)],
+    )]);
+    let mut device = Device::at(transport, 0xff);
+    assert_eq!(
+        device.call_index(0x0a, 2, &[0]),
+        Err(HidppError::Short),
+        "frames that do not answer us must never be returned as the answer"
+    );
+}
+
+#[test]
+fn another_programs_error_frame_is_skipped() {
+    // Error frame for feature 0x07 / fn|swid 0x2e (not ours), then our reply.
+    let foreign_error = hex("11ffff072e02000000000000000000000000000000")
+        .into_iter()
+        .take(20)
+        .collect::<Vec<u8>>();
+    let ours = hex("11ff0a2100096003e80000000000000000000000");
+    let transport = Queued::new(vec![(
+        request(0xff, 0x0a, 2, 1, &[0]),
+        vec![foreign_error, ours],
+    )]);
+    let mut device = Device::at(transport, 0xff);
+    assert!(device.call_index(0x0a, 2, &[0]).is_ok());
+}
+
+#[test]
+fn our_own_error_frame_is_still_reported() {
+    // [report, device, 0xff, feature 0x0a, fn|swid 0x21, code 0x05].
+    let ours = hex("11ffff0a2105000000000000000000000000000000")
+        .into_iter()
+        .take(20)
+        .collect::<Vec<u8>>();
+    let transport = Queued::new(vec![(
+        request(0xff, 0x0a, 2, 1, &[0]),
+        vec![hex(FOREIGN_ROOT_REPLY), ours],
+    )]);
+    let mut device = Device::at(transport, 0xff);
+    assert_eq!(
+        device.call_index(0x0a, 2, &[0]),
+        Err(HidppError::from_protocol_byte(0x05))
+    );
+}
+
+#[test]
+fn dpi_set_survives_another_program_talking_to_the_mouse() {
+    // The full set path (getFeature, list, set, read-back) with a foreign
+    // frame ahead of every reply, as when a second program shares the mouse.
+    let foreign = || hex(FOREIGN_ROOT_REPLY);
+    let transport = Queued::new(vec![
+        (
+            request(0xff, 0, 0, 1, &[0x22, 0x01]),
+            vec![foreign(), hex("11ff00010a000100000000000000000000000000")],
+        ),
+        (
+            request(0xff, 0x0a, 1, 2, &[0]),
+            vec![foreign(), hex("11ff0a12000064e0326400000000000000000000")],
+        ),
+        (
+            request(0xff, 0x0a, 3, 3, &[0x00, 0x09, 0x60]),
+            vec![foreign(), hex("11ff0a3300000000000000000000000000000000")],
+        ),
+        (
+            request(0xff, 0x0a, 2, 4, &[0]),
+            vec![foreign(), hex("11ff0a2400096003e80000000000000000000000")],
+        ),
+    ]);
+    let mut device = Device::at(transport, 0xff);
+    assert_eq!(device.set_dpi(2400), Ok(2400));
 }

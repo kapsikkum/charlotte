@@ -1,0 +1,17 @@
+[package]
+name = "razer-kraken"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "razer_kraken"
+path = "src/lib.rs"
+
+[[bin]]
+name = "razer-kraken"
+path = "src/main.rs"
+
+[dependencies]
+charlotte-hid = { path = "../../crates/hid" }
+serde_json = { workspace = true }

@@ -121,6 +121,13 @@ pub fn run(args: impl IntoIterator<Item = String>) -> i32 {
             println!("{}", usage());
             EXIT_OK
         }
+        Some("ui") => {
+            if rest.len() != 1 {
+                return usage_error(&format!("unexpected argument after `ui`: {}", rest[1]));
+            }
+            println!("{}", usage());
+            EXIT_OK
+        }
         Some("--list-modules") => {
             if rest.len() != 1 {
                 return usage_error("--list-modules takes no arguments");
@@ -219,7 +226,10 @@ fn install_udev(args: &[String]) -> i32 {
     {
         return usage_error("--install-udev only accepts --dry-run");
     }
-    let rule = charlotte_platform::permissions::udev_rule_snippet(&["046d", "1532"]);
+    let rule = charlotte_platform::permissions::udev_rule_snippet(&[
+        charlotte_platform::permissions::LOGITECH_VENDOR,
+        charlotte_platform::permissions::RAZER_VENDOR,
+    ]);
     if dry_run {
         print!("{rule}");
         return EXIT_OK;
@@ -336,7 +346,7 @@ fn list_modules(discovery: &Discovery) -> i32 {
     }
     if hosted
         .iter()
-        .any(|module| matches!(module.state, LoadState::Failed(_)))
+        .any(|module| matches!(module.state, LoadState::Failed(_) | LoadState::Invalid(_)))
     {
         return EXIT_FAILURE;
     }
@@ -354,7 +364,7 @@ fn dump(discovery: &Discovery, as_json: bool) -> i32 {
         let version = module.module.manifest.version.clone();
         let path = module.module.dir.display().to_string();
         let state = module.state_label();
-        if matches!(module.state, LoadState::Failed(_)) {
+        if matches!(module.state, LoadState::Failed(_) | LoadState::Invalid(_)) {
             failures = true;
         }
 
@@ -399,13 +409,20 @@ fn dump(discovery: &Discovery, as_json: bool) -> i32 {
         if as_json {
             let mut device_rows = Vec::new();
             for device in devices {
-                let snapshot = match process.read(&device.id) {
-                    Ok(snapshot) => Some(snapshot),
+                let snapshot = match process.open(&device.id) {
                     Err(error) => {
                         failures = true;
                         eprintln!("{id}/{}: {error}", device.id);
                         None
                     }
+                    Ok(()) => match process.read(&device.id) {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(error) => {
+                            failures = true;
+                            eprintln!("{id}/{}: {error}", device.id);
+                            None
+                        }
+                    },
                 };
                 device_rows.push(json!({"device": device, "snapshot": snapshot}));
             }
@@ -420,13 +437,20 @@ fn dump(discovery: &Discovery, as_json: bool) -> i32 {
         } else {
             println!("{id} {version}  {path}");
             for device in devices {
-                let snapshot = match process.read(&device.id) {
-                    Ok(snapshot) => Some(snapshot),
+                let snapshot = match process.open(&device.id) {
                     Err(error) => {
                         failures = true;
                         eprintln!("{id}/{}: {error}", device.id);
                         None
                     }
+                    Ok(()) => match process.read(&device.id) {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(error) => {
+                            failures = true;
+                            eprintln!("{id}/{}: {error}", device.id);
+                            None
+                        }
+                    },
                 };
                 print_device(&device, snapshot.as_ref());
             }
@@ -595,8 +619,8 @@ fn set(discovery: &Discovery, target: &str, assignment: &str) -> i32 {
     let Some((key, raw)) = assignment.split_once('=') else {
         return usage_error("change must be <key>=<value>");
     };
-    if module_id.is_empty() || device_id.is_empty() || key.is_empty() {
-        return usage_error("module id, device id and key must not be empty");
+    if module_id.is_empty() || device_id.is_empty() || key.is_empty() || raw.is_empty() {
+        return usage_error("module id, device id, key and value must not be empty");
     }
 
     let value: Value = serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()));

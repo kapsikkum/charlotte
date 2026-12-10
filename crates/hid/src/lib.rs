@@ -19,7 +19,7 @@
 use std::ffi::CString;
 use std::fmt;
 use std::io;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// Largest report this crate accepts, matching hidapi's descriptor limit.
 pub const MAX_REPORT_LEN: usize = 4096;
@@ -184,11 +184,17 @@ impl From<io::Error> for HidError {
 /// print/feature I/O on a [`Handle`] does not. A poisoned mutex is recovered
 /// rather than panicking, since its contents are still a valid context.
 fn api() -> Result<&'static Mutex<hidapi::HidApi>, HidError> {
-    static API: OnceLock<Result<Mutex<hidapi::HidApi>, ()>> = OnceLock::new();
-    match API.get_or_init(|| hidapi::HidApi::new().map(Mutex::new).map_err(|_| ())) {
-        Ok(api) => Ok(api),
-        Err(()) => Err(HidError::NoApi),
+    static API: Mutex<Option<&'static Mutex<hidapi::HidApi>>> = Mutex::new(None);
+    let mut cached = API.lock().unwrap_or_else(|poison| poison.into_inner());
+    if cached.is_none() {
+        match hidapi::HidApi::new() {
+            Ok(context) => {
+                *cached = Some(Box::leak(Box::new(Mutex::new(context))));
+            }
+            Err(_) => return Err(HidError::NoApi),
+        }
     }
+    Ok(cached.expect("api context was just initialised"))
 }
 
 fn lock_api<'a>(api: &'a Mutex<hidapi::HidApi>) -> std::sync::MutexGuard<'a, hidapi::HidApi> {
@@ -269,6 +275,11 @@ impl Handle {
     /// `-1` waits indefinitely and `0` polls. The returned count includes the
     /// report ID when the device uses numbered reports.
     pub fn read_timeout(&mut self, buf: &mut [u8], ms: i32) -> Result<usize, HidError> {
+        if ms < -1 {
+            return Err(HidError::Usage(format!(
+                "read timeout must be -1 or greater, got {ms}"
+            )));
+        }
         check_buffer(buf)?;
         self.device.read_timeout(buf, ms).map_err(map_hidapi)
     }
@@ -336,7 +347,12 @@ fn map_hidapi(error: hidapi::HidError) -> HidError {
 /// real `Io` error rather than being flattened into `NotFound`.
 fn classify_message(message: &str) -> HidError {
     let lowered = message.to_lowercase();
-    if lowered.contains("permission denied")
+    if lowered.contains("interrupted") {
+        HidError::Io(io::Error::new(
+            io::ErrorKind::Interrupted,
+            message.to_owned(),
+        ))
+    } else if lowered.contains("permission denied")
         || lowered.contains("access is denied")
         || lowered.contains("access denied")
     {
@@ -500,5 +516,9 @@ mod tests {
             classify_message("something unexpected"),
             HidError::Io(_)
         ));
+        match classify_message("read Interrupted by signal") {
+            HidError::Io(error) => assert_eq!(error.kind(), io::ErrorKind::Interrupted),
+            other => panic!("expected Interrupted Io error, got {other:?}"),
+        }
     }
 }

@@ -38,6 +38,13 @@ a product name.
 7. **Licensing.** Core is MIT. A module is an independent work and may carry its
    own licence, but no GPL/ proprietary code may be copied into this repository.
    By contributing you agree your changes are MIT.
+8. **Sign commits; push with local git.** Commits are SSH-signed
+   (`gpg.format = ssh`, `commit.gpgsign = true`). Push from a local clone over
+   SSH (`git@github.com:kapsikkum/charlotte.git`) so signatures survive and
+   GitHub shows them Verified. Never push through the GitHub API
+   (`push_files` creates unsigned commits). If ssh rejects the user config
+   (`Bad owner or permissions`), use
+   `GIT_SSH_COMMAND="ssh -F /dev/null -o IdentitiesOnly=yes"`.
 
 ## Layout
 
@@ -326,8 +333,9 @@ Default branch is `master`. CI runs on every push and pull request.
 
 1. Branch: `feat/<module>-<device>`, `fix/<area>-<symptom>`, `docs/<area>`.
 2. Commits: `scope: summary` (e.g. `logitech-hidpp: read report rate from
-   0x8060`, `ci(flatpak): build in the freedesktop image`). One logical change
-   per commit.
+   0x8060`, `ci(flatpak): build in the freedesktop image`), signed (hard rule
+   8). One logical change per commit; every commit builds and passes its tests
+   on its own, so history stays cherry-pickable. See "PR and commit sizing".
 3. Before opening a PR: `just fmt-check && just check && just test`, then
    `just build-modules` and a real `--dump`.
 4. Include hardware evidence for device changes: PID, command, output before and
@@ -341,6 +349,21 @@ Default branch is `master`. CI runs on every push and pull request.
 6. Wait for CI. A red job is a blocker, not a flake to re-run. Fix the cause.
 7. Squash only if the history is noisy; never rewrite `master`.
 
+### PR and commit sizing
+
+One PR is one reviewable change: one module, one device, one fix, or one
+packaging change. Never bundle several modules, protocol changes, UI work and
+packaging into a single PR — #1 arrived as 61 files / +13,742 lines in one
+commit and had to be split into five PRs before anyone could review it.
+
+- Aim for under ~500 changed lines per PR; treat ~1,000 as a hard ceiling and
+  split anything bigger.
+- Split by layer when a change spans layers: protocol/type addition, then the
+  module, then app/UI, then packaging/CI. Stack PRs when dependent (base the
+  next PR on the dependency's branch) instead of growing one PR.
+- Keep generated files (`Cargo.lock`, icons) in their own commit, and say in
+  the PR body why a large diff is unavoidable when it is.
+
 ### PR checklist
 
 ```text
@@ -351,6 +374,8 @@ Default branch is `master`. CI runs on every push and pull request.
 [ ] tests cover framing/parsing and descriptor probing
 [ ] docs updated (module doc, README/PLAN, CLEANROOM.md)
 [ ] no vendor binaries, decompiled output, photos, or serial numbers
+[ ] PR is reviewable in one sitting (aim < ~500 lines; unrelated features
+    split into separate or stacked PRs)
 [ ] CI green
 ```
 

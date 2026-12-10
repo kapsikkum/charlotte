@@ -56,9 +56,11 @@ jobs:
         run: cargo build --release --locked --workspace
       - name: module binaries
         run: |
-          mkdir -p modules/logitech-hidpp/bin modules/razer-laptop/bin
+          mkdir -p modules/logitech-hidpp/bin modules/razer-laptop/bin modules/razer-keyboard/bin modules/razer-kraken/bin
           cp target/release/logitech-hidpp modules/logitech-hidpp/bin/
           cp target/release/razer-laptop modules/razer-laptop/bin/
+          cp target/release/razer-keyboard modules/razer-keyboard/bin/
+          cp target/release/razer-kraken modules/razer-kraken/bin/
       - name: package
         run: |
           bash packaging/linux/package.sh \
@@ -101,9 +103,11 @@ jobs:
       - name: module binaries
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force modules/logitech-hidpp/bin, modules/razer-laptop/bin | Out-Null
+          New-Item -ItemType Directory -Force modules/logitech-hidpp/bin, modules/razer-laptop/bin, modules/razer-keyboard/bin, modules/razer-kraken/bin | Out-Null
           Copy-Item target/release/logitech-hidpp.exe modules/logitech-hidpp/bin/
           Copy-Item target/release/razer-laptop.exe modules/razer-laptop/bin/
+          Copy-Item target/release/razer-keyboard.exe modules/razer-keyboard/bin/
+          Copy-Item target/release/razer-kraken.exe modules/razer-kraken/bin/
       - name: package
         run: >
           powershell -ExecutionPolicy Bypass -File packaging/windows/portable.ps1

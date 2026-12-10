@@ -52,6 +52,17 @@ impl LoadState {
     }
 }
 
+/// `CHARLOTTE_DEV_MODULES` counts only as "1" or "true" (case-insensitive);
+/// "0", "false", "" and anything else leave dev modules disabled.
+fn dev_modules_enabled() -> bool {
+    env::var("CHARLOTTE_DEV_MODULES")
+        .map(|value| {
+            let value = value.trim();
+            value.eq_ignore_ascii_case("1") || value.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
+}
+
 /// Default search order for v1, lowest precedence to highest:
 ///
 /// 1. system module directories;
@@ -66,7 +77,7 @@ pub fn default_paths() -> Vec<PathBuf> {
     let user = resolve_paths()
         .ok()
         .map(|paths| paths.data_dir.join("modules"));
-    let dev = Some(PathBuf::from("modules"));
+    let dev = (dev_modules_enabled() || cfg!(debug_assertions)).then(|| PathBuf::from("modules"));
     let explicit = env::var_os("CHARLOTTE_MODULE_PATH")
         .map(|raw| {
             env::split_paths(&raw)
@@ -141,6 +152,7 @@ fn system_module_dirs() -> Vec<PathBuf> {
 /// declared more than once; within one directory the first `module.toml` id
 /// wins. Results are sorted by id for stable output.
 pub fn discover_in(paths: &[PathBuf]) -> Vec<DiscoveredModule> {
+    let dev_modules = dev_modules_enabled();
     let mut found: BTreeMap<String, DiscoveredModule> = BTreeMap::new();
 
     for path in paths {
@@ -160,7 +172,7 @@ pub fn discover_in(paths: &[PathBuf]) -> Vec<DiscoveredModule> {
                 continue;
             }
             let module = read_module(&dir);
-            if module.manifest.dev_only && env::var_os("CHARLOTTE_DEV_MODULES").is_none() {
+            if module.manifest.dev_only && !dev_modules {
                 continue;
             }
             if !seen_in_dir.insert(module.manifest.id.clone()) {
