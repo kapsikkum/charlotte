@@ -176,20 +176,46 @@ crate never writes the system module directory.
 `now_unix` is currently reserved; the state schema stores only `active` and
 `previous`.
 
+## Implemented network client (`net.rs`, `client.rs`, `pin.rs`, `state.rs`)
+
+`RepoClient<T: Transport>` runs over an injectable transport (scripted in
+tests, blocking `ureq` + rustls in production; redirects disabled at the
+agent level so every hop is vetted by the client):
+
+- **Network.** HTTPS GET for `index.json`, `index.json.sig`, and assets;
+  10 s timeout; bounded bodies (8 MiB index, 64 KiB signature, declared
+  asset size); `https` only — `file:`, plain HTTP, userinfo, and redirect
+  targets to other schemes are refused before any request to them is made.
+- **ETag and mirrors.** `If-None-Match` from the cached ETag; a 304
+  re-verifies and reuses the last-good index. Redirects are followed
+  manually (max 5 hops, loop detection) and only to hosts on the allowlist
+  (repo host for the index; repo host + asset `url` host + signed
+  `mirrors` hosts for assets). Asset candidates are tried in order and
+  must each pass size, SHA-256, and per-asset signature.
+- **Key pinning.** `PinStore` pins Ed25519 keys per repo id
+  (`<config>/charlotte/pins.json`), with an `OFFICIAL_KEYS` compiled-in
+  table that wins over the user store when populated (currently empty: no
+  official signing key is published in this repo yet). An unpinned or
+  key-changed repo returns the candidate keys plus signing-key
+  fingerprints (SHA-256 hex of the raw public key, `fingerprint()`) and
+  installs nothing until the user confirms one out of band and the caller
+  pins + retries. The signed index's `keys[]` lifecycle (`revoked`,
+  `not_before`, `not_after`) is intersected with the pinned keys before
+  `verify_index` runs, so a key the index itself revokes is refused even
+  if the pin store still lists it as valid; nothing is trusted just
+  because the index lists it.
+- **State.** `RepoCacheStore` persists the last verified `sequence` per
+  repo (passed back as `min_sequence`), the ETag, and the last-good index
+  bytes + signature file in the user module store, for offline listing.
+- **Platform selection.** `select_asset` / `current_os_arch` pick the
+  asset matching this build; `fetch_and_install` chooses the newest
+  non-revoked entry with such an asset.
+
 ## What the core still owns
 
-- **Network.** HTTPS GET for `index.json`, `index.json.sig`, and assets; short
-  timeouts; bounded body size; no redirects to other schemes.
-- **ETag and mirrors.** `If-None-Match`, 304 handling, mirror allowlisting, and
-  refusing `file:`, plain HTTP, loops, or hosts outside the repo/mirror list.
-- **Key pinning.** Pin Ed25519 keys per repo id, compile official keys in, and
-  require a full fingerprint confirmation for third-party repos. A changed key
-  is an error until re-confirmed. Honour `keys[].revoked`, `not_before`, and
-  `not_after`; do not trust a key just because the index lists it.
-- **State.** Persist the last verified `sequence` per repo and pass it as
-  `min_sequence`. Persist the last good index for offline listing.
-- **Platform selection.** Choose the asset whose `os`/`arch` match this build and
-  pass that `ModuleEntry`/asset to verification and install.
+- **Consent UX.** Showing the fingerprints, provenance, and revocation
+  reasons, and collecting the confirmation decision (the CLI does this
+  with `--repo-pin`; the Modules screen still needs it).
 - **Consent.** Auto-update only modules the user already approved. New modules
   are an explicit user action. Revocation is shown, not silent.
 - **Execution.** Launch the module, validate `hello`, prune old versions after
