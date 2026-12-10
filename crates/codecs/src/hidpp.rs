@@ -1,8 +1,9 @@
 //! Logitech HID++ report framing.
 //!
-//! Two report sizes exist: short report `0x10` is 7 bytes and long report
-//! `0x11` is 20 bytes. Both carry, in order, the report ID, the device index,
-//! the feature index, one "function/software ID" byte, and the parameters.
+//! Three report sizes exist: short report `0x10` is 7 bytes, long report
+//! `0x11` is 20 bytes, and very-long report `0x12` is 64 bytes. All carry, in
+//! order, the report ID, the device index, the feature index, one
+//! "function/software ID" byte, and the parameters.
 //!
 //! The framing follows Logitech HID++ 2.0 (the public specification): in that
 //! byte the function ID occupies the high nibble and the software ID the low
@@ -29,11 +30,17 @@ pub const SHORT_REPORT_ID: u8 = 0x10;
 /// Report ID of a long (20-byte) HID++ report.
 pub const LONG_REPORT_ID: u8 = 0x11;
 
+/// Report ID of a very-long (64-byte) HID++ report.
+pub const VERY_LONG_REPORT_ID: u8 = 0x12;
+
 /// Length of a short report, report ID included.
 pub const SHORT_REPORT_LEN: usize = 7;
 
 /// Length of a long report, report ID included.
 pub const LONG_REPORT_LEN: usize = 20;
+
+/// Length of a very-long report, report ID included.
+pub const VERY_LONG_REPORT_LEN: usize = 64;
 
 /// Parameters a short report can carry (bytes 4..7).
 pub const SHORT_MAX_PARAMS: usize = SHORT_REPORT_LEN - 4;
@@ -41,8 +48,11 @@ pub const SHORT_MAX_PARAMS: usize = SHORT_REPORT_LEN - 4;
 /// Parameters a long report can carry (bytes 4..20).
 pub const LONG_MAX_PARAMS: usize = LONG_REPORT_LEN - 4;
 
+/// Parameters a very-long report can carry (bytes 4..64).
+pub const VERY_LONG_MAX_PARAMS: usize = VERY_LONG_REPORT_LEN - 4;
+
 /// Largest parameter list this module can frame.
-pub const MAX_PARAMS: usize = LONG_MAX_PARAMS;
+pub const MAX_PARAMS: usize = VERY_LONG_MAX_PARAMS;
 
 /// Device index of a Unifying or Lightspeed receiver itself.
 pub const DEVICE_INDEX_RECEIVER: u8 = 0xff;
@@ -154,7 +164,8 @@ impl std::error::Error for HidppError {}
 /// One HID++ request or reply frame.
 ///
 /// The report size is chosen by the parameter count: up to
-/// [`SHORT_MAX_PARAMS`] parameters travel in a short report, more in a long one.
+/// [`SHORT_MAX_PARAMS`] parameters travel in a short report, more in a long
+/// one, and more than [`LONG_MAX_PARAMS`] in a very-long report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     device_index: u8,
@@ -170,9 +181,9 @@ impl Report {
     ///
     /// The parameter field is part of the fixed report size, and the protocol
     /// carries no separate length, so the list is zero-padded to the field: 3
-    /// bytes for a short report, 16 for a long one. [`Report::parse`] returns
-    /// that full field for the same reason, which keeps encode/decode
-    /// round-trips exact.
+    /// bytes for a short report, 16 for a long one, 60 for a very-long one.
+    /// [`Report::parse`] returns that full field for the same reason, which
+    /// keeps encode/decode round-trips exact.
     pub fn new(
         device_index: u8,
         feature_index: u8,
@@ -195,8 +206,10 @@ impl Report {
         }
         let field = if params.len() <= SHORT_MAX_PARAMS {
             SHORT_MAX_PARAMS
-        } else {
+        } else if params.len() <= LONG_MAX_PARAMS {
             LONG_MAX_PARAMS
+        } else {
+            VERY_LONG_MAX_PARAMS
         };
         let mut padded = vec![0u8; field];
         padded[..params.len()].copy_from_slice(params);
@@ -253,16 +266,23 @@ impl Report {
         self.params.len() == SHORT_MAX_PARAMS
     }
 
+    /// Whether this frame uses a very-long report.
+    pub fn is_very_long(&self) -> bool {
+        self.params.len() == VERY_LONG_MAX_PARAMS
+    }
+
     /// Whether this frame is a HID++ 2.0 error reply (feature index `0xff`).
     pub fn is_error_reply(&self) -> bool {
         self.feature_index == FEATURE_INDEX_ERROR
     }
 
-    /// Encode the frame, choosing the short or long report ID from the
-    /// parameter field size. The output is always 7 or 20 bytes.
+    /// Encode the frame, choosing the report ID from the parameter field
+    /// size. The output is always 7, 20 or 64 bytes.
     pub fn encode(&self) -> Vec<u8> {
         let report_id = if self.is_short() {
             SHORT_REPORT_ID
+        } else if self.is_very_long() {
+            VERY_LONG_REPORT_ID
         } else {
             LONG_REPORT_ID
         };
@@ -288,6 +308,7 @@ impl Report {
         let expected = match report_id {
             SHORT_REPORT_ID => SHORT_REPORT_LEN,
             LONG_REPORT_ID => LONG_REPORT_LEN,
+            VERY_LONG_REPORT_ID => VERY_LONG_REPORT_LEN,
             id => return Err(CodecError::UnsupportedReportId { id }),
         };
         if bytes.len() < expected {
@@ -355,12 +376,44 @@ mod tests {
 
     #[test]
     fn max_params_are_accepted_and_one_more_is_not() {
-        assert!(Report::new(0, 0, 0, 0, [0u8; LONG_MAX_PARAMS]).is_ok());
+        assert!(Report::new(0, 0, 0, 0, [0u8; VERY_LONG_MAX_PARAMS]).is_ok());
         assert_eq!(
-            Report::new(0, 0, 0, 0, [0u8; LONG_MAX_PARAMS + 1]).unwrap_err(),
+            Report::new(0, 0, 0, 0, [0u8; VERY_LONG_MAX_PARAMS + 1]).unwrap_err(),
             CodecError::ArgsTooLong {
-                len: LONG_MAX_PARAMS + 1,
-                max: LONG_MAX_PARAMS,
+                len: VERY_LONG_MAX_PARAMS + 1,
+                max: VERY_LONG_MAX_PARAMS,
+            }
+        );
+    }
+
+    #[test]
+    fn very_long_report_round_trips() {
+        let mut params = [0u8; VERY_LONG_MAX_PARAMS];
+        for (index, byte) in params.iter_mut().enumerate() {
+            *byte = (index * 7) as u8;
+        }
+        // 17 parameters are the smallest list that needs a very-long report.
+        let report = Report::new(0xff, 0x0c, 0x3, 0x5, &params[..17]).unwrap();
+        assert!(report.is_very_long());
+        let bytes = report.encode();
+        assert_eq!(bytes.len(), VERY_LONG_REPORT_LEN);
+        assert_eq!(&bytes[..4], &[0x12, 0xff, 0x0c, 0x35]);
+        assert_eq!(&bytes[4..4 + 17], &params[..17]);
+        assert!(bytes[4 + 17..].iter().all(|byte| *byte == 0));
+        assert_eq!(Report::parse(&bytes).unwrap(), report);
+        assert_eq!(Report::parse(&bytes).unwrap().params().len(), 60);
+        assert_eq!(Report::parse(&bytes).unwrap().param(59), Some(0));
+        assert_eq!(Report::parse(&bytes).unwrap().param(60), None);
+    }
+
+    #[test]
+    fn short_very_long_buffer_is_rejected() {
+        let bytes = [0x12u8, 0xff, 0x0c, 0x35, 0x00];
+        assert_eq!(
+            Report::parse(&bytes).unwrap_err(),
+            CodecError::BufferTooShort {
+                needed: VERY_LONG_REPORT_LEN,
+                got: bytes.len(),
             }
         );
     }
@@ -394,8 +447,8 @@ mod tests {
     #[test]
     fn wrong_report_id_is_rejected() {
         assert_eq!(
-            Report::parse(&[0x12, 0x01, 0x05, 0x14, 0, 0, 0]).unwrap_err(),
-            CodecError::UnsupportedReportId { id: 0x12 }
+            Report::parse(&[0x13, 0x01, 0x05, 0x14, 0, 0, 0]).unwrap_err(),
+            CodecError::UnsupportedReportId { id: 0x13 }
         );
         assert_eq!(
             Report::parse(&[0x00]).unwrap_err(),

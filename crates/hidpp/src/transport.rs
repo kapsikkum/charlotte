@@ -46,8 +46,8 @@ impl HidppTransport for Handle {
     }
 }
 
-/// Read one HID++ report (`0x10` or `0x11`, at least 7 bytes) addressed to
-/// `device_index`, skipping any other traffic until the timeout.
+/// Read one HID++ report (`0x10`, `0x11` or `0x12`, at least 7 bytes)
+/// addressed to `device_index`, skipping any other traffic until the timeout.
 fn read_report(
     handle: &mut Handle,
     device_index: u8,
@@ -84,7 +84,7 @@ fn read_report(
         if read >= 4 {
             let bytes = &buffer[..read];
             let report_id = bytes[0];
-            if (report_id == 0x10 || report_id == 0x11)
+            if (report_id == 0x10 || report_id == 0x11 || report_id == 0x12)
                 && bytes[1] == device_index
                 && bytes.len() >= 7
             {

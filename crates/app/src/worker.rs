@@ -38,6 +38,17 @@ pub enum Command {
     GrantAccess,
     Export,
     ResetConfig,
+    /// Persist one `[app]` toggle from the settings screen.
+    SetAppToggle {
+        name: String,
+        value: bool,
+    },
+    /// The window is hidden in the tray (true) or visible (false). While
+    /// hidden the worker reloads on the `poll_tray_ms` cadence so hotplug
+    /// and access changes are picked up without a visible window.
+    SetHidden {
+        hidden: bool,
+    },
 }
 
 /// How the window should react to one update.
@@ -55,7 +66,9 @@ pub struct Notice {
 pub struct Update {
     pub view: View,
     pub notice: Notice,
-    /// True only for the startup snapshot, which answers no command.
+    /// True only for snapshots that answer no command (startup and the
+    /// hidden tray-poll reloads), so the UI thread does not decrement its
+    /// pending-command counter for them.
     pub initial: bool,
 }
 
@@ -76,8 +89,45 @@ pub fn spawn(discovery: Discovery) -> (Sender<Command>, Receiver<Update>) {
         {
             return;
         }
-        while let Ok(command) = commands_rx.recv() {
-            let notice = handle(&mut state, command);
+        // While the window is hidden in the tray, wake on the configured
+        // poll cadence and reload; while visible, block until a command
+        // arrives (no periodic polling — refresh stays user-driven).
+        let mut hidden = false;
+        loop {
+            let command = if hidden {
+                match commands_rx.recv_timeout(crate::tray::tray_poll_interval(
+                    state.config.app.poll_tray_ms,
+                )) {
+                    Ok(command) => command,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        state.reload();
+                        if updates_tx
+                            .send(Update {
+                                view: state.view(),
+                                notice: Notice::default(),
+                                initial: true,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match commands_rx.recv() {
+                    Ok(command) => command,
+                    Err(_) => break,
+                }
+            };
+            // Visibility changes need no render snapshot; answering one
+            // would also disturb the UI thread's pending-command count.
+            let visibility_only = matches!(command, Command::SetHidden { .. });
+            let notice = handle(&mut state, command, &mut hidden);
+            if visibility_only {
+                continue;
+            }
             if updates_tx
                 .send(Update {
                     view: state.view(),
@@ -93,7 +143,7 @@ pub fn spawn(discovery: Discovery) -> (Sender<Command>, Receiver<Update>) {
     (commands_tx, updates_rx)
 }
 
-fn handle(state: &mut State, command: Command) -> Notice {
+fn handle(state: &mut State, command: Command, hidden: &mut bool) -> Notice {
     match command {
         Command::Apply {
             module,
@@ -191,6 +241,17 @@ fn handle(state: &mut State, command: Command) -> Notice {
                 ..Notice::default()
             },
         },
+        Command::SetAppToggle { name, value } => match state.set_app_toggle(&name, value) {
+            Ok(()) => Notice::default(),
+            Err(error) => Notice {
+                settings: Some((format!("Setting was not saved: {error}"), true)),
+                ..Notice::default()
+            },
+        },
+        Command::SetHidden { hidden: is_hidden } => {
+            *hidden = is_hidden;
+            Notice::default()
+        }
     }
 }
 
@@ -270,7 +331,7 @@ mod tests {
     fn export_command_writes_and_reports_the_path() {
         let dir = TempDir::new("export");
         let (mut state, paths) = empty_state(dir.path());
-        let notice = handle(&mut state, Command::Export);
+        let notice = handle(&mut state, Command::Export, &mut false);
         let (message, is_error) = notice.settings.expect("export status");
         assert!(!is_error, "{message}");
         assert!(message.starts_with("Exported to"), "{message}");
@@ -287,7 +348,7 @@ mod tests {
         let dir = TempDir::new("reset");
         let (mut state, paths) = empty_state(dir.path());
         state.set_app_toggle("start_minimized", false).unwrap();
-        let notice = handle(&mut state, Command::ResetConfig);
+        let notice = handle(&mut state, Command::ResetConfig, &mut false);
         let (message, is_error) = notice.settings.expect("reset status");
         assert!(!is_error, "{message}");
         assert!(message.contains("Reset to defaults"));
@@ -308,6 +369,7 @@ mod tests {
                 setting_key: "sync".to_owned(),
                 raw: "1".to_owned(),
             },
+            &mut false,
         );
         assert_eq!(notice.device, Some(("mock".to_owned(), "nope".to_owned())));
         assert!(
@@ -317,5 +379,51 @@ mod tests {
                 .contains("device changed; setting not applied"),
             "expected an honest device-changed error"
         );
+    }
+
+    #[test]
+    fn set_app_toggle_persists_and_reports_failures() {
+        let dir = TempDir::new("toggle");
+        let (mut state, paths) = empty_state(dir.path());
+        let notice = handle(
+            &mut state,
+            Command::SetAppToggle {
+                name: "close_to_tray".to_owned(),
+                value: false,
+            },
+            &mut false,
+        );
+        assert!(notice.settings.is_none(), "success stays quiet");
+        assert!(!state.config.app.close_to_tray);
+        let saved = std::fs::read_to_string(paths.config_dir.join("config.toml")).unwrap();
+        assert!(saved.contains("close_to_tray = false"), "{saved}");
+
+        let notice = handle(
+            &mut state,
+            Command::SetAppToggle {
+                name: "teleport".to_owned(),
+                value: true,
+            },
+            &mut false,
+        );
+        let (message, is_error) = notice.settings.expect("failure is reported");
+        assert!(is_error, "{message}");
+        assert!(message.contains("unknown application setting"), "{message}");
+    }
+
+    #[test]
+    fn set_hidden_tracks_visibility_without_side_effects() {
+        let dir = TempDir::new("hidden");
+        let (mut state, _) = empty_state(dir.path());
+        let mut hidden = false;
+        let notice = handle(&mut state, Command::SetHidden { hidden: true }, &mut hidden);
+        assert!(hidden);
+        assert!(notice.settings.is_none());
+        let _ = handle(
+            &mut state,
+            Command::SetHidden { hidden: false },
+            &mut hidden,
+        );
+        assert!(!hidden);
     }
 }

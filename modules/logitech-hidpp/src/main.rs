@@ -9,6 +9,7 @@
 //! `unsupported`; no setting is backed by a placeholder value.
 
 mod macro_model;
+mod perkey;
 mod profiles;
 mod script;
 
@@ -28,6 +29,7 @@ use charlotte_hidpp::features::controls::Control;
 use charlotte_hidpp::features::dpi::DpiRange;
 use charlotte_hidpp::features::firmware;
 use charlotte_hidpp::features::lighting::{LedEffect, LedState, Rgb};
+use charlotte_hidpp::features::perkey::PerKeyState;
 use charlotte_hidpp::notifications::{Notification, WirelessStatus};
 use charlotte_hidpp::{Device, HidppError};
 use serde_json::{Map, Value as JsonValue, json};
@@ -249,6 +251,7 @@ struct Caps {
     rates: Option<Vec<u16>>,
     rate_settable: bool,
     led: Option<LedState>,
+    perkey: Option<PerKeyState>,
     legacy_led: bool,
     controls: Option<Vec<Control>>,
     onboard: Option<profiles::Caps>,
@@ -585,6 +588,7 @@ fn probe(
     });
 
     let led = device.led_effects().ok();
+    let perkey = device.per_key().ok();
     let legacy_led = led.is_none() && device.legacy_led().ok().is_some();
     let controls = device.controls().ok();
     let onboard = profiles::probe(device);
@@ -597,6 +601,7 @@ fn probe(
         rates,
         rate_settable,
         led,
+        perkey,
         legacy_led,
         controls,
         onboard,
@@ -740,6 +745,13 @@ fn build_settings(caps: &Caps, pid: u16) -> BTreeMap<String, SettingCaps> {
             );
         }
     }
+    if let Some(state) = &caps.perkey
+        && let Some(layout) = perkey::layout_for(pid, state)
+    {
+        let mut keys = SettingCaps::new(SettingKind::Matrix, "Per-key lighting");
+        keys.layout = Some(layout);
+        settings.insert(perkey::SETTING_KEY.to_owned(), keys);
+    }
     if let Some(led) = &caps.led {
         let mut effect = SettingCaps::new(SettingKind::Zones, "Lighting effect");
         effect.zones = led
@@ -787,7 +799,7 @@ fn build_panels(settings: &BTreeMap<String, SettingCaps>) -> Vec<Panel> {
     let mut panels = Vec::new();
     let mut order = 0;
 
-    let lighting: Vec<String> = ["lighting.effect", "lighting.brightness"]
+    let lighting: Vec<String> = ["lighting.effect", "lighting.brightness", "lighting.keys"]
         .into_iter()
         .filter(|key| settings.contains_key(*key))
         .map(str::to_owned)
@@ -856,6 +868,7 @@ fn push_panel(
 }
 
 fn read_entry(entry: &mut Entry) -> Result<Snapshot, ModuleError> {
+    let pid = entry.info.pid;
     let caps = entry
         .live
         .as_ref()
@@ -914,6 +927,16 @@ fn read_entry(entry: &mut Entry) -> Result<Snapshot, ModuleError> {
         );
     }
 
+    if let Some(probed) = &caps.perkey
+        && perkey::layout_for(pid, probed).is_some()
+    {
+        let fresh = live.device.per_key().ok().unwrap_or_else(|| probed.clone());
+        state.insert(
+            perkey::SETTING_KEY.to_owned(),
+            Value::Other(perkey::state_json(pid, &fresh)),
+        );
+    }
+
     if caps.controls.is_some()
         && let Ok(controls) = live.device.controls()
     {
@@ -963,6 +986,7 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
         return Err(ModuleError::Unsupported(format!("{key} is read-only")));
     }
 
+    let pid = entry.info.pid;
     let caps = entry
         .live
         .as_ref()
@@ -1070,6 +1094,26 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
                 .led_effects()
                 .map_err(|error| apply_error(error, "read lighting effect"))?;
             Ok(Value::Other(led_json(&state)))
+        }
+        perkey::SETTING_KEY => {
+            let state = caps.perkey.as_ref().ok_or_else(|| {
+                ModuleError::Unsupported("per-key lighting is not supported".to_owned())
+            })?;
+            if perkey::layout_for(pid, state).is_none() {
+                return Err(ModuleError::Unsupported(
+                    "per-key lighting is not available on this device".to_owned(),
+                ));
+            }
+            let raw = serde_json::to_value(value).unwrap_or(JsonValue::Null);
+            let updates = perkey::plan_apply(pid, state, &raw)?;
+            live.device
+                .set_per_key(&updates)
+                .map_err(|error| apply_error(error, "set per-key lighting"))?;
+            let fresh = live
+                .device
+                .per_key()
+                .map_err(|error| apply_error(error, "read per-key lighting"))?;
+            Ok(Value::Other(perkey::state_json(pid, &fresh)))
         }
         profiles::BUTTONS_KEY | profiles::MACROS_KEY => {
             let onboard = caps.onboard.as_ref().ok_or_else(|| {

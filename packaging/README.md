@@ -1,12 +1,17 @@
 # Packaging
 
-Build scripts only. The scripts do not compile Charlotte and never touch the
-network: they take an existing binary and turn it into a portable artifact.
+Build scripts only. The scripts do not compile Charlotte: they take an
+existing binary and turn it into a portable or installed artifact. The one
+exception is `linux/install-appimagetool.sh`, which downloads the pinned
+appimagetool release binary (CI only) and verifies its SHA-256.
 Full artifact-by-artifact reference: [`docs/PACKAGING.md`](../docs/PACKAGING.md).
 
 | OS | Script | Output |
 |---|---|---|
 | Linux | `linux/package.sh` | `charlotte-<v>-linux-x86_64.tar.zst`, optional `Charlotte-<v>-x86_64.AppImage`, `sha256sums.txt` |
+| Linux | `linux/build-deb.sh` | `charlotte_<v>_amd64.deb` |
+| Linux | `linux/build-rpm.sh` + `linux/charlotte.spec` | `charlotte-<v>-1.x86_64.rpm` |
+| Linux (CI) | `linux/install-appimagetool.sh` | pinned appimagetool 1.9.1, checksum-verified |
 | Windows | `windows/portable.ps1` | `charlotte-<v>-windows-x86_64.zip`, `sha256sums.txt` |
 | Windows | `windows/charlotte.iss` | `Charlotte-<v>-windows-x86_64-setup.exe` (Inno Setup) |
 
@@ -52,7 +57,11 @@ The AppImage is built when `appimagetool` is on `PATH`, from
 `usr/share/applications/charlotte.desktop`,
 `usr/share/icons/hicolor/scalable/apps/charlotte.svg`, plus an `AppRun` that
 exports `CHARLOTTE_MODULE_PATH`). Without `appimagetool` the script prints
-`skip: appimagetool not found` and still exits 0.
+`skip: appimagetool not found` and still exits 0. CI never takes that path:
+the release and CI appimage jobs install pinned appimagetool 1.9.1 via
+`linux/install-appimagetool.sh` (sha256-verified; `file` must also be on
+`PATH`), run with `APPIMAGE_EXTRACT_AND_RUN=1`, assert the AppImage exists,
+and upload it as a release asset.
 
 Module discovery on Linux does not look beside the executable: system paths are
 `/usr/lib/charlotte/modules` and `/usr/local/lib/charlotte/modules`. For the
@@ -72,9 +81,25 @@ sudo install -m 0644 60-charlotte.rules /etc/udev/rules.d/60-charlotte.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-An installed Linux layout (`/usr/bin/charlotte`, `/usr/lib/charlotte/modules`,
-`/usr/share/...`, `/etc/udev/rules.d/60-charlotte.rules`) belongs to distro
-packages and the Nix flake, which this directory does not provide.
+Distro packages (manual builds today; not yet wired into `release.yml`):
+
+```sh
+bash packaging/linux/build-deb.sh --bin target/release/charlotte \
+  --out dist --version 0.1.0        # or --stage-only without dpkg-deb
+bash packaging/linux/build-rpm.sh --bin target/release/charlotte \
+  --out dist --version 0.1.0        # or --stage-only without rpmbuild
+```
+
+Both stage the installed layout — `/usr/bin/charlotte`,
+`/usr/lib/charlotte/modules/<id>/...`, `/usr/share/applications/...`,
+`/usr/share/icons/...`, and `/usr/lib/udev/rules.d/60-charlotte.rules`
+(package-manager-owned under `/usr/lib`, not `/etc`) — with the same
+`module.toml`-only, mock-excluded module rules as the tarball, and reload
+udev rules best-effort on install/removal. The `.deb` control and maintainer
+scripts are hand-written in `linux/deb/DEBIAN/`; the `.rpm` installs modules
+to `/usr/lib/charlotte/modules` literally (not `%{_libdir}`, which is
+`/usr/lib64` on Fedora/RHEL and not a path Charlotte searches). The Nix
+flake covers this host separately.
 
 ## Windows
 
@@ -167,7 +192,11 @@ Get-FileHash -Algorithm SHA256 dist\charlotte-0.1.0-windows-x86_64.zip
 
 ## Not implemented here
 
-- MSI, Flatpak, distro `.deb`/`.rpm`, auto-update feeds.
+- MSI: out of scope, no MSI is planned and there is no WiX toolchain here;
+  Inno Setup is the Windows installer. Flatpak lives in `flatpak/` with its
+  own CI job. Auto-update feeds: not implemented.
+- `.deb`/`.rpm` release uploads: the builders above exist and are
+  smoke-tested, but `release.yml` does not build or upload them yet.
 - `charlotte --install-udev`: the CLI does not have the flag yet, so the
   artifacts only ship the rule file and README instructions.
 - AppImage signing, AppStream metadata and linuxdeploy-based dependency

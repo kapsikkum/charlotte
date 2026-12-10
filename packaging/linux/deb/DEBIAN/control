@@ -1,0 +1,17 @@
+Package: charlotte
+Version: 0.1.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Charlotte contributors <https://github.com/kapsikkum/charlotte>
+Homepage: https://github.com/kapsikkum/charlotte
+Depends: libc6 (>= 2.34), libfontconfig1, libfreetype6, libxkbcommon0, libwayland-client0, libgl1, libx11-6, libxcursor1, libxi6, libxrandr2, libudev1
+Recommends: udev
+Description: Vendor-neutral control for gaming peripherals
+ Charlotte configures Razer and Logitech gaming peripherals without the
+ vendor's software. Device support ships as out-of-process modules under
+ /usr/lib/charlotte/modules; Charlotte itself knows no vendor names.
+ .
+ Installed layout: /usr/bin/charlotte, bundled modules in
+ /usr/lib/charlotte/modules, desktop entry and icon under /usr/share, and
+ the uaccess udev rule in /usr/lib/udev/rules.d (Logitech 046d, Razer 1532).

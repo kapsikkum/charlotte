@@ -13,6 +13,7 @@ pub mod legacy_led;
 pub mod lighting;
 pub mod name;
 pub mod onboard;
+pub mod perkey;
 pub mod report_rate;
 
 /// `DEVICE_FW_VERSION`.
@@ -35,5 +36,7 @@ pub const FEATURE_CONTROLS: u16 = 0x1b04;
 pub const FEATURE_DPI: u16 = 0x2201;
 /// `COLOR_LED_EFFECTS`.
 pub const FEATURE_LED_EFFECTS: u16 = 0x8070;
+/// `PER_KEY_LIGHTING` (legacy per-key RGB; addressable by HID usage).
+pub const FEATURE_PER_KEY_LIGHTING: u16 = 0x8080;
 /// Onboard profiles, button bindings and macros.
 pub const FEATURE_ONBOARD: u16 = 0x8100;

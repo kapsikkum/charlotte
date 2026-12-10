@@ -409,6 +409,19 @@ impl<T: HidppTransport> Device<T> {
         features::lighting::set(self, zone, effect)
     }
 
+    /// Probed per-key colours (`0x8080`).
+    pub fn per_key(&mut self) -> Result<features::perkey::PerKeyState, HidppError> {
+        features::perkey::read(self)
+    }
+
+    /// Stage per-key colours, flush, and return the colours read back.
+    pub fn set_per_key(
+        &mut self,
+        updates: &[features::perkey::KeyColor],
+    ) -> Result<Vec<features::perkey::KeyColor>, HidppError> {
+        features::perkey::set(self, updates)
+    }
+
     /// Legacy LED on/off state (`0x1300`).
     pub fn legacy_led(&mut self) -> Result<bool, HidppError> {
         features::legacy_led::get(self)

@@ -104,7 +104,7 @@ jobs:
             pkg-config libudev-dev libfontconfig1-dev libfreetype-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
-            zstd
+            file zstd
       - name: build
         run: cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
       - name: module binaries
@@ -114,11 +114,24 @@ jobs:
           cp target/release/razer-laptop modules/razer-laptop/bin/
           cp target/release/razer-keyboard modules/razer-keyboard/bin/
           cp target/release/razer-kraken modules/razer-kraken/bin/
+      - name: appimagetool (pinned, checksum-verified)
+        run: sudo bash packaging/linux/install-appimagetool.sh /usr/local/bin/appimagetool
       - name: package
+        env:
+          # Runners may not allow FUSE mounts; extract the AppImage instead.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
           bash packaging/linux/package.sh --bin target/release/charlotte --out dist --version "$version"
+      - name: verify artifacts
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          test -x "dist/Charlotte-$version-x86_64.AppImage"
+          (cd dist && sha256sum -c sha256sums.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: linux-portable
-          path: dist/*
+          path: |
+            dist/*.tar.zst
+            dist/*.AppImage
+            dist/sha256sums.txt
