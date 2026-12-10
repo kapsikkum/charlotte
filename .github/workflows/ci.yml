@@ -104,6 +104,9 @@ jobs:
             grep -am6 -E 'undefined reference|cannot find|relocation|/usr/bin/ld|collect2' /tmp/makepkg.clean.log | while read -r line; do
               echo "::error title=arch link::$(echo "$line" | cut -c1-300)"
             done
+            grep -am1 -A25 'error: linking with' /tmp/makepkg.clean.log | tail -n +2 | head -8 | while read -r line; do
+              echo "::error title=arch ldout::$(echo "$line" | cut -c1-300)"
+            done
           fi
           exit $rc
       - uses: actions/upload-artifact@v4
