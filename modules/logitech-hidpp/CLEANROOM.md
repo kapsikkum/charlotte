@@ -10,6 +10,8 @@ This file records where the protocol knowledge in `crates/hidpp` and
 | Logitech HID++ 2.0 public specification | framing, root feature, error codes, function numbers | no code or tables copied |
 | libratbag `src/hidpp20.c`, `src/hidpp20.h` | cross-check of feature ids, function numbers and payload offsets | no source copied; GPL-2.0 code was read as a protocol reference only |
 | Solaar `lib/logitech_receiver/hidpp20.py`, `settings_templates.py`, `common.py` | cross-check of battery, DPI, LED effect and report-rate layouts | no source copied; GPL-2.0 code was read as a protocol reference only |
+| Solaar `lib/logitech_receiver/base.py` notification dispatch | cross-check that HID++ 2.0 notifications carry software id 0 | no source copied; GPL-2.0 code was read as a protocol reference only |
+| OpenLogi HID++ feature documentation (`openlogi.org/hidpp/features/`) | notification layouts for `0x1004`, `0x1000`, `0x1d4b`, `0x1b04` (event fn 0 payloads) | documentation read as a protocol reference; no code copied |
 | `docs/FINDINGS-logitech.md` §1, §7 | USB PIDs, usage pages, LGS manifests, zone names, button counts | nothing beyond what that document tags |
 | LGS 9.02.65 `Resources/<MODEL>/Manifest/*.xml` (outside the repo) | G933 zones, G502 control count, feature id hints | no vendor assets shipped |
 
@@ -87,8 +89,10 @@ Consequences:
   payload was not probed.
 - No `0x8060` probe, no onboard profiles, no macros, no EQ/audio, no firmware
   update, no HID++ 1.0.
-- No interrupt-pipe notification parsing. `events` polls the battery at most once
-  per 5 s and otherwise returns `{"timeout":true}`.
+- Interrupt-pipe notifications are parsed only for the layouts listed under
+  "HID++ notifications" below; other event functions are skipped. `events`
+  still polls the battery at most once per 5 s as a fallback and otherwise
+  returns `{"timeout":true}`.
 - No reading of `/sys/class/power_supply`; the kernel driver's battery view is not
   duplicated or fought over.
 
@@ -117,6 +121,39 @@ Then check, per device:
 
 Until that runs, treat every setting as "implemented from the public layout,
 not proven on this hardware".
+
+## HID++ notifications (2026-12-10)
+
+Code: `crates/hidpp/src/notifications.rs`, `Device::next_notification` in
+`crates/hidpp/src/device.rs`, module wiring in
+`modules/logitech-hidpp/src/main.rs` (`Service::events`).
+
+Sources (protocol reference only, nothing copied): OpenLogi HID++ feature
+documentation for `0x1004` (event fn 0 reuses the fn-1 status layout),
+`0x1000` (event fn 0 broadcast `[level, next_level, status]`), `0x1d4b`
+(event fn 0 `[status, request, reason]`) and `0x1b04` (event fn 0 diverted
+buttons, four big-endian control ids); Solaar `base.py` for the rule that
+HID++ 2.0 notifications carry software id 0 while replies echo the request
+software id (`1..=0xf`); libratbag `hidpp20.h` cross-check of the `0x1000`
+status enum (`0..=7`).
+
+**Verified on hardware, 2026-12-10:** the rebuilt module binary against the
+wired G502 X (`046d:c099`, `/dev/hidraw2`) and G512 (`046d:c33c`,
+`/dev/hidraw0`, both world-readable after the udev rule). `events` with
+`timeout_ms` 2000 and 500 answered in 2.00 s / 0.50 s with
+`{"timeout":true}` on both devices, inside the host contract (timeout plus
+2 s grace). Neither wired unit reports a battery feature (no `battery.*`
+settings, no battery readback), so the battery-notification and
+fallback-poll paths were **not** exercised on hardware; no notification of
+any decoded type arrived during the idle waits. Decoding correctness rests
+on the scripted-frame tests in `crates/hidpp/tests/notifications.rs`.
+
+Not decoded: `0x1b04` raw-XY (fn 1), analytics-key (fn 2) and raw-wheel
+(fn 4) events. They only occur while a control is diverted via
+`setCidReporting`, which this stack deliberately never enables (see the
+`0x1b04` note above), so there is nothing honest to decode against yet.
+Receiver slot walking beyond `0x00`/`0xff` stays out of scope for the
+reasons recorded in `docs/HIDPP.md` §6.
 
 ## Onboard profiles, button bindings and macros (`0x8100`)
 
