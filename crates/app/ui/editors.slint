@@ -1,0 +1,715 @@
+// Charlotte — editor overlays: the button action picker and the macro editor.
+//
+// Both are driven through globals so the rows that open them, and the Rust
+// code that fills them, need no extra plumbing through the layout. Nothing
+// here knows a vendor, a model, or how a device stores a macro: the module
+// declares the choices, modes and step kinds, and the host fills these models.
+
+import { ScrollView } from "std-widgets.slint";
+import { Palette } from "palette.slint";
+
+export struct UiChoice {
+    value: string,
+    label: string,
+    on: bool,
+}
+
+export struct UiStep {
+    index: int,
+    // 0 tap, 1 press, 2 release, 3 wait, 4 anything else the module declares
+    kind: int,
+    kind-label: string,
+    keys: string,
+    ms: string,
+    hold: string,
+    first: bool,
+    last: bool,
+}
+
+// Rows in the device view call `open(setting, key)`; the host decides which
+// editor that row belongs to.
+export global Editors {
+    callback open(int, string);
+}
+
+export global PickerState {
+    in-out property <bool> open;
+    in-out property <string> title;
+    in-out property <string> current;
+    in-out property <[UiChoice]> choices;
+    in-out property <string> hint;
+    in-out property <string> error;
+    // Whether the module declared key names, which makes combo capture possible.
+    in-out property <bool> can-capture;
+    in-out property <bool> capturing;
+    callback choose(string);
+    callback custom(string);
+    callback toggle-capture();
+    callback key-event(string, bool);
+    callback close();
+}
+
+export global MacroEd {
+    in-out property <bool> open;
+    in-out property <string> title;
+    in-out property <string> name;
+    in-out property <[UiChoice]> modes;
+    in-out property <[UiChoice]> add-kinds;
+    in-out property <bool> show-count;
+    in-out property <bool> show-interval;
+    in-out property <bool> show-hold;
+    in-out property <string> count;
+    in-out property <string> interval;
+    in-out property <string> hold;
+    in-out property <[UiStep]> steps;
+    in-out property <string> preview;
+    // Timing advice under the fields: `hint` informs (or explains a too-short
+    // interval when `hint-error`), `warning` flags very short key holds.
+    in-out property <string> hint;
+    in-out property <bool> hint-error;
+    in-out property <string> warning;
+    in-out property <string> hold-placeholder: "default";
+    in-out property <string> script;
+    in-out property <string> error;
+    in-out property <string> status;
+    in-out property <bool> recording;
+    in-out property <bool> unreadable;
+    in-out property <bool> advanced;
+    in-out property <bool> busy;
+    callback set-mode(int);
+    callback set-name(string);
+    callback set-count(string);
+    callback set-interval(string);
+    callback set-hold(string);
+    callback add-step(string);
+    callback remove-step(int);
+    callback move-step(int, int);
+    callback cycle-kind(int);
+    callback set-keys(int, string);
+    callback set-ms(int, string);
+    callback set-step-hold(int, string);
+    callback toggle-record();
+    callback clear-steps();
+    callback key-event(string, bool);
+    callback mouse-event(string, bool);
+    callback toggle-advanced();
+    callback save();
+    callback save-script(string);
+    callback close();
+}
+
+// ---------------------------------------------------------------------------
+// Primitives
+// ---------------------------------------------------------------------------
+
+component EdButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> ghost;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 28px;
+    min-width: label.character-count * 6.8px + 22px;
+    border-radius: 6px;
+    border-width: 1px;
+    opacity: enabled ? 1.0 : 0.45;
+    border-color: primary ? Palette.accent : (active ? Palette.accent : (danger && ta.has-hover ? Palette.danger : Palette.line2));
+    background: primary ? (ta.has-hover ? Palette.accent-hi : Palette.accent)
+        : (active ? #2A2312 : (ghost ? transparent : (ta.has-hover ? Palette.bg3 : Palette.bg2)));
+    Text {
+        text: root.label;
+        color: primary ? #1A1406 : (active ? Palette.accent-hi : (danger && ta.has-hover ? Palette.danger : Palette.text));
+        font-size: 12px;
+        font-weight: primary ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component EdChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    height: 28px;
+    min-width: label.character-count * 6.8px + 24px;
+    border-radius: 6px;
+    background: on ? #2A2312 : (ta.has-hover ? Palette.bg3 : transparent);
+    border-width: 1px;
+    border-color: on ? Palette.accent : (ta.has-hover ? #46505C : Palette.line2);
+    Text {
+        text: root.label;
+        color: on ? Palette.accent-hi : (ta.has-hover ? Palette.text : Palette.muted);
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component EdField inherits Rectangle {
+    in property <string> text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback accepted(string);
+    // Fires once when the user is done with the field: Enter, or focus leaving
+    // by Tab or a click elsewhere, if the text changed since it was focused.
+    callback committed(string);
+    // What the field held when it got focus; Escape puts it back.
+    private property <string> before: "";
+    height: 28px;
+    background: Palette.bg;
+    border-width: 1px;
+    border-color: input.has-focus ? Palette.accent : Palette.line2;
+    border-radius: 5px;
+    // Values reach the host as they are typed (`edited`), so leaving the field
+    // by any route keeps them; Escape is the one way to take an edit back.
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape && input.has-focus) {
+                input.text = root.before;
+                root.edited(root.before);
+                input.clear-focus();
+                return accept;
+            }
+            return reject;
+        }
+        input := TextInput {
+            x: 8px;
+            width: root.width - 16px;
+            height: root.height;
+            text: root.text;
+            enabled: root.enabled;
+            color: Palette.text;
+            font-size: 12px;
+            single-line: true;
+            vertical-alignment: center;
+            changed has-focus => {
+                if (self.has-focus) {
+                    root.before = self.text;
+                } else if (self.text != root.before) {
+                    root.before = self.text;
+                    root.committed(self.text);
+                }
+            }
+            edited => { root.edited(self.text); }
+            accepted => {
+                root.accepted(self.text);
+                if (self.text != root.before) {
+                    root.before = self.text;
+                    root.committed(self.text);
+                }
+            }
+        }
+    }
+    if input.text == "" && root.placeholder != "" : Text {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.placeholder;
+        color: Palette.dim;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component FieldLabel inherits Text {
+    color: Palette.muted;
+    font-size: 11px;
+    vertical-alignment: center;
+}
+
+// Dimmed backdrop that swallows clicks so the page behind cannot be used.
+component Backdrop inherits Rectangle {
+    callback dismiss;
+    background: #000000AA;
+    TouchArea { clicked => { root.dismiss(); } }
+}
+
+// ---------------------------------------------------------------------------
+// Capture area: takes key events only while it is focused and enabled.
+// ---------------------------------------------------------------------------
+
+component CaptureBox inherits Rectangle {
+    in property <bool> active;
+    in property <string> hint;
+    in property <string> status;
+    callback key-event(string, bool);
+    callback mouse-event(string, bool);
+    height: 58px;
+    background: active ? #1F1A0C : Palette.bg;
+    border-width: 1px;
+    border-color: active ? (fs.has-focus ? Palette.accent : Palette.danger) : Palette.line2;
+    border-radius: 6px;
+
+    public function grab() { fs.focus(); }
+
+    fs := FocusScope {
+        enabled: root.active;
+        key-pressed(event) => {
+            root.key-event(event.text, true);
+            return accept;
+        }
+        key-released(event) => {
+            root.key-event(event.text, false);
+            return accept;
+        }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 3px;
+        alignment: center;
+        Text {
+            text: root.active ? (fs.has-focus ? "● Capturing: press keys in this box" : "Click here to capture keys") : root.hint;
+            color: root.active ? (fs.has-focus ? Palette.accent-hi : Palette.danger) : Palette.dim;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.status;
+            color: Palette.muted;
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    TouchArea {
+        enabled: root.active;
+        // Only presses that land while the box already has focus count, so the
+        // click that gives it focus is not recorded. Buttons beyond the five
+        // a mouse macro knows are reported as "other".
+        pointer-event(event) => {
+            if (fs.has-focus && (event.kind == PointerEventKind.down || event.kind == PointerEventKind.up)) {
+                root.mouse-event(
+                    event.button == PointerEventButton.left ? "left" :
+                    event.button == PointerEventButton.right ? "right" :
+                    event.button == PointerEventButton.middle ? "middle" :
+                    event.button == PointerEventButton.back ? "back" :
+                    event.button == PointerEventButton.forward ? "forward" : "other",
+                    event.kind == PointerEventKind.down);
+            }
+        }
+        clicked => { fs.focus(); }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Button action picker
+// ---------------------------------------------------------------------------
+
+component ChoiceRow inherits Rectangle {
+    in property <UiChoice> choice;
+    callback chosen;
+    height: 32px;
+    border-radius: 5px;
+    background: choice.on ? #2A2312 : (ta.has-hover ? Palette.bg3 : transparent);
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            text: choice.label;
+            color: choice.on ? Palette.accent-hi : Palette.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Text {
+            text: choice.on ? "current" : "";
+            color: Palette.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.chosen(); } }
+}
+
+export component ActionPicker inherits Rectangle {
+    Backdrop { dismiss => { PickerState.close(); } }
+    Rectangle {
+        width: Math.min(480px, root.width - 60px);
+        height: Math.min(600px, root.height - 60px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Palette.panel;
+        border-width: 1px;
+        border-color: Palette.line2;
+        border-radius: 10px;
+        // Clicks on the card must not reach the backdrop.
+        TouchArea { }
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: PickerState.title; color: Palette.text; font-size: 14px; font-weight: 600; overflow: elide; }
+                    Text { text: "Now: " + PickerState.current; color: Palette.muted; font-size: 11px; overflow: elide; }
+                }
+                EdButton { label: "Close"; ghost: true; clicked => { PickerState.close(); } }
+            }
+            Rectangle { height: 1px; background: Palette.line; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 1px;
+                    for choice in PickerState.choices : ChoiceRow {
+                        choice: choice;
+                        chosen => { PickerState.choose(choice.value); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Palette.line; }
+            if PickerState.can-capture : VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Keyboard shortcut"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        capture := CaptureBox {
+                            active: PickerState.capturing;
+                            hint: "Press Capture, then press the shortcut";
+                            status: PickerState.capturing ? "The first key you press after the modifiers sets it" : "";
+                            key-event(text, down) => { PickerState.key-event(text, down); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        EdButton {
+                            label: PickerState.capturing ? "Stop" : "Capture";
+                            active: PickerState.capturing;
+                            clicked => {
+                                PickerState.toggle-capture();
+                                if PickerState.capturing { capture.grab(); }
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Custom action"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    custom := EdField {
+                        horizontal-stretch: 1;
+                        placeholder: PickerState.hint;
+                        committed(text) => { PickerState.custom(text); }
+                    }
+                    EdButton { label: "Set"; primary: true; clicked => { PickerState.custom(custom.text); } }
+                }
+            }
+            if PickerState.error != "" : Text {
+                text: PickerState.error;
+                color: Palette.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Macro editor
+// ---------------------------------------------------------------------------
+
+component StepRow inherits Rectangle {
+    in property <UiStep> step;
+    callback cycle;
+    callback keys(string);
+    callback ms(string);
+    callback hold(string);
+    callback up;
+    callback down;
+    callback remove;
+    height: 36px;
+    HorizontalLayout {
+        spacing: 6px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        Text {
+            text: "\{step.index + 1}";
+            width: 28px;
+            color: Palette.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+        EdButton { width: 162px; label: step.kind-label; ghost: true; clicked => { root.cycle(); } }
+        if step.kind == 3 : EdField {
+            horizontal-stretch: 1;
+            text: step.ms;
+            placeholder: "wait, in milliseconds";
+            edited(text) => { root.ms(text); }
+        }
+        if step.kind != 3 : EdField {
+            horizontal-stretch: 1;
+            text: step.keys;
+            placeholder: step.kind >= 4 && step.kind <= 6 ? "left, right, middle, back or forward" : "key, or keys joined with +, e.g. a+b";
+            edited(text) => { root.keys(text); }
+        }
+        if step.kind == 0 : EdField {
+            width: 92px;
+            text: step.hold;
+            placeholder: "hold ms";
+            edited(text) => { root.hold(text); }
+        }
+        EdButton { width: 30px; label: "↑"; ghost: true; enabled: !step.first; clicked => { root.up(); } }
+        EdButton { width: 30px; label: "↓"; ghost: true; enabled: !step.last; clicked => { root.down(); } }
+        EdButton { width: 30px; label: "×"; ghost: true; danger: true; clicked => { root.remove(); } }
+    }
+}
+
+export component MacroEditor inherits Rectangle {
+    Backdrop { dismiss => { MacroEd.close(); } }
+    Rectangle {
+        width: Math.min(820px, root.width - 40px);
+        height: Math.min(680px, root.height - 24px);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Palette.panel;
+        border-width: 1px;
+        border-color: Palette.line2;
+        border-radius: 10px;
+        // Clicking empty dialog space moves focus here, ending any field edit
+        // (the typed value was already sent as it was typed).
+        dialog-sink := FocusScope { width: 0px; height: 0px; }
+        TouchArea { clicked => { dialog-sink.focus(); } }
+        VerticalLayout {
+            padding: 18px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: MacroEd.title;
+                    color: Palette.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    EdField {
+                        text: MacroEd.name;
+                        placeholder: "Name (optional)";
+                        edited(text) => { MacroEd.set-name(text); }
+                    }
+                }
+                EdButton { label: "Close"; ghost: true; clicked => { MacroEd.close(); } }
+            }
+
+            VerticalLayout {
+                height: 56px;
+                spacing: 6px;
+                FieldLabel { text: "When the button is pressed"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    for mode[i] in MacroEd.modes : EdChip {
+                        label: mode.label;
+                        on: mode.on;
+                        clicked => { MacroEd.set-mode(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+
+            if MacroEd.show-count || MacroEd.show-interval || MacroEd.show-hold : HorizontalLayout {
+                height: 52px;
+                spacing: 14px;
+                if MacroEd.show-count : VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: "Repeat count"; }
+                    EdField { width: 110px; text: MacroEd.count; placeholder: "1–1000"; edited(text) => { MacroEd.set-count(text); } }
+                }
+                if MacroEd.show-interval : VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: "Firing interval (ms)"; }
+                    EdField { width: 150px; text: MacroEd.interval; placeholder: "start to start"; edited(text) => { MacroEd.set-interval(text); } }
+                }
+                if MacroEd.show-hold : VerticalLayout {
+                    spacing: 4px;
+                    FieldLabel { text: "Hold time per key or click (ms)"; }
+                    EdField { width: 150px; text: MacroEd.hold; placeholder: MacroEd.hold-placeholder; edited(text) => { MacroEd.set-hold(text); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            // Clear and Record keep their own right-aligned row, so they can
+            // never be pushed past the dialog edge by long add-step labels.
+            HorizontalLayout {
+                height: 28px;
+                spacing: 6px;
+                FieldLabel { text: "Steps"; font-weight: 600; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                EdButton {
+                    label: "Clear";
+                    ghost: true;
+                    enabled: MacroEd.steps.length > 0 && !MacroEd.recording;
+                    clicked => { MacroEd.clear-steps(); }
+                }
+                record := EdButton {
+                    label: MacroEd.recording ? "■ Stop recording" : "● Record";
+                    active: MacroEd.recording;
+                    clicked => {
+                        MacroEd.toggle-record();
+                        if MacroEd.recording { capture.grab(); }
+                    }
+                }
+            }
+
+            // Add-step buttons, in at most two rows of four.
+            HorizontalLayout {
+                height: 28px;
+                spacing: 0px;
+                for kind[i] in MacroEd.add-kinds : Rectangle {
+                    width: i < 4 ? kind.label.character-count * 6.8px + 28px : 0px;
+                    EdButton {
+                        visible: i < 4;
+                        x: 0px;
+                        width: parent.width - 6px;
+                        label: "+ " + kind.label;
+                        clicked => { MacroEd.add-step(kind.value); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if MacroEd.add-kinds.length > 4 : HorizontalLayout {
+                height: 28px;
+                spacing: 0px;
+                for kind[i] in MacroEd.add-kinds : Rectangle {
+                    width: i >= 4 ? kind.label.character-count * 6.8px + 28px : 0px;
+                    EdButton {
+                        visible: i >= 4;
+                        x: 0px;
+                        width: parent.width - 6px;
+                        label: "+ " + kind.label;
+                        clicked => { MacroEd.add-step(kind.value); }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            capture := CaptureBox {
+                visible: MacroEd.recording;
+                height: MacroEd.recording ? 58px : 0px;
+                active: MacroEd.recording;
+                hint: "";
+                status: MacroEd.status;
+                key-event(text, down) => { MacroEd.key-event(text, down); }
+                mouse-event(button, down) => { MacroEd.mouse-event(button, down); }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 60px;
+                background: Palette.bg;
+                border-width: 1px;
+                border-color: Palette.line;
+                border-radius: 6px;
+                if MacroEd.steps.length == 0 : Text {
+                    text: MacroEd.unreadable
+                        ? "The macro stored on the device uses features this editor can't show. Saving a new one replaces it."
+                        : "No steps yet. Add one above, or press Record and type what you want.";
+                    color: Palette.dim;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    x: 20px;
+                    width: parent.width - 40px;
+                }
+                ScrollView {
+                    VerticalLayout {
+                        padding: 4px;
+                        for step in MacroEd.steps : StepRow {
+                            step: step;
+                            cycle => { MacroEd.cycle-kind(step.index); }
+                            keys(text) => { MacroEd.set-keys(step.index, text); }
+                            ms(text) => { MacroEd.set-ms(step.index, text); }
+                            hold(text) => { MacroEd.set-step-hold(step.index, text); }
+                            up => { MacroEd.move-step(step.index, -1); }
+                            down => { MacroEd.move-step(step.index, 1); }
+                            remove => { MacroEd.remove-step(step.index); }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                FieldLabel { text: "Preview"; }
+                Text {
+                    text: MacroEd.preview;
+                    color: Palette.text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                if MacroEd.hint != "" : Text {
+                    text: MacroEd.hint;
+                    color: MacroEd.hint-error ? Palette.danger : Palette.muted;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+                if MacroEd.warning != "" : Text {
+                    text: MacroEd.warning;
+                    color: Palette.accent-hi;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+            }
+
+            if MacroEd.advanced : VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Script as stored on the device. Edit it and press Save script to write it as text."; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    script := EdField {
+                        horizontal-stretch: 1;
+                        text: MacroEd.script;
+                        placeholder: "no script yet";
+                    }
+                    EdButton { label: "Save script"; clicked => { MacroEd.save-script(script.text); } }
+                }
+            }
+
+            if MacroEd.error != "" : Text {
+                text: MacroEd.error;
+                color: Palette.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                EdButton {
+                    label: MacroEd.advanced ? "Hide script" : "Advanced: script";
+                    ghost: true;
+                    clicked => { MacroEd.toggle-advanced(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                EdButton { label: "Cancel"; clicked => { MacroEd.close(); } }
+                EdButton {
+                    label: MacroEd.busy ? "Saving…" : "Save to " + MacroEd.title;
+                    primary: true;
+                    enabled: !MacroEd.busy && MacroEd.steps.length > 0 && !MacroEd.recording;
+                    clicked => { MacroEd.save(); }
+                }
+            }
+        }
+    }
+}

@@ -8,7 +8,9 @@
 slint::include_modules!();
 
 mod conflict;
+mod editor;
 mod export;
+mod macros;
 mod model;
 mod state;
 mod ui;
@@ -179,6 +181,31 @@ fn describe_block(device: &model::DeviceVm, block: &BlockVm) -> String {
             format!("{} action {label}", key(*setting))
         }
         BlockVm::Readout { label, value } => format!("{label} = {value}"),
+        BlockVm::Text {
+            label,
+            value,
+            key: entry,
+            setting,
+        } => format!("{} text {label} [{entry}] = {value}", key(*setting)),
+        BlockVm::ActionPick {
+            label,
+            key: entry,
+            current_label,
+            choices,
+            setting,
+            ..
+        } => format!(
+            "{} action {label} [{entry}] = {current_label} ({} choices)",
+            key(*setting),
+            choices.len()
+        ),
+        BlockVm::MacroSlot {
+            label,
+            key: entry,
+            summary,
+            setting,
+            ..
+        } => format!("{} macro {label} [{entry}] = {summary}", key(*setting)),
     }
 }
 
@@ -369,6 +396,38 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Live refresh: re-read the device on screen while nobody is editing it.
+    let refresh_timer = slint::Timer::default();
+    {
+        let weak = app.as_weak();
+        let state = Rc::clone(&state);
+        refresh_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(400),
+            move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let now = std::time::Instant::now();
+                let busy = ui::user_busy(&ui);
+                let visible = ui.get_view() == model::VIEW_DEVICE && ui.get_device_index() >= 0;
+                let Ok(mut state) = state.try_borrow_mut() else {
+                    return;
+                };
+                if state.poll_refresh(now, visible && !busy) == state::Refreshed::Changed {
+                    let index = ui.get_device_index();
+                    let device = state.bundle.device(index as usize).cloned();
+                    let error = state.record_error(index as usize);
+                    ui::apply_bundle(&ui, &state);
+                    ui::refresh_device(&ui, device.as_ref(), error.as_deref());
+                }
+                if visible && !busy {
+                    state.start_refresh(ui.get_device_index() as usize, now);
+                }
+            },
+        );
+    }
+
     {
         let weak = app.as_weak();
         let state = Rc::clone(&state);
@@ -441,6 +500,8 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
             ui::apply_settings(&ui, &state);
         });
     }
+
+    editor::install(&app, &state);
 
     app.run()
 }

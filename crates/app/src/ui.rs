@@ -14,6 +14,9 @@ const BLOCK_READOUT: i32 = 4;
 const BLOCK_TOGGLE: i32 = 5;
 const BLOCK_COLOR: i32 = 6;
 const BLOCK_ACTION: i32 = 7;
+const BLOCK_TEXT: i32 = 8;
+const BLOCK_PICK: i32 = 9;
+const BLOCK_MACRO: i32 = 10;
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
     slint::ModelRc::new(slint::VecModel::from(items))
@@ -32,6 +35,16 @@ fn color(hex: &str) -> slint::Color {
 
 fn glyph(class: DeviceClass) -> i32 {
     class.glyph()
+}
+
+/// Unit text that follows the number in a slider's display string ("%" or
+/// " dB"), empty when there is none. The slider row re-formats its live value
+/// as `<number><suffix>` while the thumb is dragged.
+fn slider_suffix(display: &str, value: i32) -> String {
+    display
+        .strip_prefix(&value.to_string())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub fn stage_devices(devices: &[DeviceVm]) -> Vec<UiStageDevice> {
@@ -177,6 +190,9 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
             out.kind = BLOCK_SLIDER;
             out.label = label.clone().into();
             out.value = display.clone().into();
+            // The unit text after the number, so the row can format the live
+            // (dragged) value itself.
+            out.opt0 = slider_suffix(display, *value).into();
             out.numeric = *value;
             out.min = *min;
             out.max = *max;
@@ -210,6 +226,44 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
         BlockVm::Action { label, setting } => {
             out.kind = BLOCK_ACTION;
             out.label = label.clone().into();
+            out.setting = *setting as i32;
+        }
+        BlockVm::Text {
+            label,
+            value,
+            key,
+            setting,
+        } => {
+            out.kind = BLOCK_TEXT;
+            out.label = label.clone().into();
+            out.value = value.clone().into();
+            out.opt0 = key.clone().into();
+            out.setting = *setting as i32;
+        }
+        BlockVm::ActionPick {
+            label,
+            key,
+            current_label,
+            setting,
+            ..
+        } => {
+            out.kind = BLOCK_PICK;
+            out.label = label.clone().into();
+            out.value = current_label.clone().into();
+            out.opt0 = key.clone().into();
+            out.setting = *setting as i32;
+        }
+        BlockVm::MacroSlot {
+            label,
+            key,
+            summary,
+            setting,
+            ..
+        } => {
+            out.kind = BLOCK_MACRO;
+            out.label = label.clone().into();
+            out.value = summary.clone().into();
+            out.opt0 = key.clone().into();
             out.setting = *setting as i32;
         }
         BlockVm::Readout { label, value } => {
@@ -347,6 +401,24 @@ pub fn apply_device(
     ui.set_cell_rows(model(cell_rows(device)));
 }
 
+/// Refresh the visible device's values after a background read. Keeps the
+/// inline note the user last saw; the error line follows the latest read.
+pub fn refresh_device(ui: &AppWindow, device: Option<&DeviceVm>, error: Option<&str>) {
+    let note = ui.get_device_note().to_string();
+    let note = (!note.is_empty()).then_some(note);
+    apply_device(ui, device, error, note.as_deref());
+}
+
+/// True while the user is in the middle of editing something, so a refresh
+/// would fight them.
+pub fn user_busy(ui: &AppWindow) -> bool {
+    use slint::ComponentHandle;
+    ui.global::<crate::Activity>().get_dragging()
+        || ui.global::<crate::Activity>().get_typing()
+        || ui.global::<crate::MacroEd>().get_open()
+        || ui.global::<crate::PickerState>().get_open()
+}
+
 /// Install device, rail, module and empty-state models.
 pub fn apply_bundle(ui: &AppWindow, state: &State) {
     let bundle = &state.bundle;
@@ -380,9 +452,26 @@ pub fn apply_about(ui: &AppWindow, state: &State) {
 
 /// One-time installation of every model and static value.
 pub fn install(ui: &AppWindow, state: &State) {
+    install_slider_entry(ui);
     apply_bundle(ui, state);
     apply_settings(ui, state);
     apply_about(ui, state);
+}
+
+/// Wire the slider rows' typed-number checks to the shared parser.
+fn install_slider_entry(ui: &AppWindow) {
+    use crate::model::parse_slider_entry;
+    use slint::ComponentHandle;
+    let entry = ui.global::<crate::SliderEntry>();
+    entry.on_problem(|text, min, max, suffix| {
+        parse_slider_entry(text.as_str(), min, max, suffix.as_str())
+            .err()
+            .unwrap_or_default()
+            .into()
+    });
+    entry.on_number(|text, min, max, suffix| {
+        parse_slider_entry(text.as_str(), min, max, suffix.as_str()).unwrap_or(min)
+    });
 }
 
 #[cfg(test)]
@@ -392,6 +481,17 @@ mod tests {
     use charlotte_device_core::{
         ButtonCaps, DeviceInfo, Extra, Panel, SettingCaps, SettingKind, Snapshot, Transport, Value,
     };
+
+    #[test]
+    fn slider_suffix_is_the_unit_after_the_number() {
+        assert_eq!(slider_suffix("70%", 70), "%");
+        assert_eq!(slider_suffix("3200 dpi", 3200), " dpi");
+        assert_eq!(slider_suffix("-3 dB", -3), " dB");
+        assert_eq!(slider_suffix("42", 42), "");
+        // A display string that does not start with the number yields no suffix
+        // rather than garbage.
+        assert_eq!(slider_suffix("n/a", 5), "");
+    }
 
     fn info(panels: Vec<Panel>, settings: Vec<(&str, SettingCaps)>) -> DeviceInfo {
         DeviceInfo {
