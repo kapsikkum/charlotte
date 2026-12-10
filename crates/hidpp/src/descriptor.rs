@@ -123,7 +123,10 @@ pub const DEVICES: &[DeviceDescriptor] = &[
         dpi: None,
         report_rates: KEYBOARD_RATES,
         zones: &[],
-        key_layout: Some((5, 15)),
+        // 6 rows × 21 cols: the probed G512 enumerates 104 physical keys in
+        // six rows (function, number, QWERTY, ASDF, ZXCV, bottom), matching
+        // the wireframe key grid. Supersedes the earlier inferred 5×15 hint.
+        key_layout: Some((6, 21)),
         buttons: Some(15),
     },
     DeviceDescriptor {
@@ -177,6 +180,11 @@ mod tests {
             assert!(path.starts_with("wireframes/generic/"));
             assert!(path.ends_with(".svg"));
         }
+    }
+
+    #[test]
+    fn g512_layout_matches_the_probed_six_row_grid() {
+        assert_eq!(descriptor(0xc33c).unwrap().key_layout, Some((6, 21)));
     }
 
     #[test]

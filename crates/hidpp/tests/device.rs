@@ -414,3 +414,195 @@ fn dpi_set_survives_another_program_talking_to_the_mouse() {
     let mut device = Device::at(transport, 0xff);
     assert_eq!(device.set_dpi(2400), Ok(2400));
 }
+
+// ---------------------------------------------------------------------------
+// Per-key lighting (`0x8080`) over a scripted transport. Page replies are
+// very-long (`0x12`) frames: 60 parameter bytes carrying the 4-byte header
+// plus up to 14 entries.
+// ---------------------------------------------------------------------------
+
+use charlotte_hidpp::features::perkey::{KeyColor, encode_get};
+
+fn color_page_params(key_type: u16, start: u16, entries: &[(u8, Rgb)]) -> Vec<u8> {
+    let mut params = Vec::new();
+    params.extend_from_slice(&key_type.to_be_bytes());
+    params.extend_from_slice(&start.to_be_bytes());
+    for (key_id, color) in entries {
+        params.extend_from_slice(&[*key_id, color.r, color.g, color.b]);
+    }
+    params.resize(60, 0);
+    params
+}
+
+#[test]
+fn per_key_read_walks_pages_until_an_empty_one() {
+    let black = |id: u8| (id, Rgb { r: 0, g: 0, b: 0 });
+    let page0: Vec<(u8, Rgb)> = (4..=17u8).map(black).collect();
+    let fake = Fake::new(vec![
+        (
+            request(0, 0, 0, 1, &[0x80, 0x80]),
+            reply(0, 0, 0, 1, &[0x0c, 0x00, 0x02]),
+        ),
+        (
+            request(0, 0x0c, 0, 2, &[]),
+            reply(0, 0x0c, 0, 2, &[0x00, 0x41, 0x00, 0x00, 0x01, 0x00, 0x02]),
+        ),
+        (
+            request(0, 0x0c, 1, 3, &[0x00, 0x01]),
+            reply(0, 0x0c, 1, 3, &[0x00, 0x68, 0xff, 0xff, 0xff]),
+        ),
+        (
+            request(0, 0x0c, 2, 4, &encode_get(0x0001, 0)),
+            reply(0, 0x0c, 2, 4, &color_page_params(0x0001, 0, &page0)),
+        ),
+        (
+            request(0, 0x0c, 2, 5, &encode_get(0x0001, 14)),
+            reply(
+                0,
+                0x0c,
+                2,
+                5,
+                &color_page_params(0x0001, 14, &[(18, Rgb { r: 255, g: 0, b: 0 })]),
+            ),
+        ),
+        (
+            request(0, 0x0c, 2, 6, &encode_get(0x0001, 28)),
+            reply(0, 0x0c, 2, 6, &color_page_params(0x0001, 28, &[])),
+        ),
+        (
+            request(0, 0x0c, 1, 7, &[0x00, 0x40]),
+            reply(0, 0x0c, 1, 7, &[0x00, 0x03, 0xff, 0xff, 0xff]),
+        ),
+        (
+            request(0, 0x0c, 2, 8, &encode_get(0x0040, 0)),
+            reply(
+                0,
+                0x0c,
+                2,
+                8,
+                &color_page_params(0x0040, 0, &[black(1), black(2), black(3)]),
+            ),
+        ),
+        (
+            request(0, 0x0c, 2, 9, &encode_get(0x0040, 14)),
+            reply(0, 0x0c, 2, 9, &color_page_params(0x0040, 14, &[])),
+        ),
+    ]);
+    let mut device = Device::at(fake, 0x00);
+    let state = device.per_key().expect("per-key state");
+    assert_eq!(state.types.len(), 2);
+    assert_eq!(state.types[0].key_type, 0x0001);
+    assert_eq!(state.types[0].reported_count, 104);
+    assert_eq!(state.types[0].keys.len(), 15);
+    assert_eq!(state.types[0].keys[14].key_id, 18);
+    assert_eq!(state.types[0].keys[14].color, Rgb { r: 255, g: 0, b: 0 });
+    assert_eq!(state.types[1].key_type, 0x0040);
+    assert_eq!(state.types[1].reported_count, 3);
+    assert_eq!(state.types[1].keys.len(), 3);
+    assert_eq!(state.all_keys().len(), 18);
+}
+
+#[test]
+fn per_key_set_stages_flushes_and_reads_back() {
+    let update = KeyColor {
+        key_type: 0x0001,
+        key_id: 4,
+        color: Rgb {
+            r: 255,
+            g: 0,
+            b: 255,
+        },
+    };
+    let params = vec![0x00, 0x01, 0x00, 0x01, 0x04, 0xff, 0x00, 0xff];
+    let fake = Fake::new(vec![
+        (
+            request(0, 0, 0, 1, &[0x80, 0x80]),
+            reply(0, 0, 0, 1, &[0x0c, 0x00, 0x02]),
+        ),
+        (
+            request(0, 0x0c, 3, 2, &params),
+            reply(0, 0x0c, 3, 2, &params),
+        ),
+        (
+            request(0, 0x0c, 5, 3, &[]),
+            reply(0, 0x0c, 5, 3, &[0, 0, 0, 0x11]),
+        ),
+        (
+            request(0, 0x0c, 2, 4, &encode_get(0x0001, 0)),
+            reply(
+                0,
+                0x0c,
+                2,
+                4,
+                &color_page_params(
+                    0x0001,
+                    0,
+                    &[(4, update.color), (5, Rgb { r: 0, g: 0, b: 0 })],
+                ),
+            ),
+        ),
+        (
+            request(0, 0x0c, 2, 5, &encode_get(0x0001, 14)),
+            reply(0, 0x0c, 2, 5, &color_page_params(0x0001, 14, &[])),
+        ),
+    ]);
+    let mut device = Device::at(fake, 0x00);
+    assert_eq!(device.set_per_key(&[update]), Ok(vec![update]));
+}
+
+#[test]
+fn per_key_set_rejects_a_read_back_that_disagrees() {
+    let update = KeyColor {
+        key_type: 0x0001,
+        key_id: 4,
+        color: Rgb {
+            r: 255,
+            g: 0,
+            b: 255,
+        },
+    };
+    let params = vec![0x00, 0x01, 0x00, 0x01, 0x04, 0xff, 0x00, 0xff];
+    let fake = Fake::new(vec![
+        (
+            request(0, 0, 0, 1, &[0x80, 0x80]),
+            reply(0, 0, 0, 1, &[0x0c, 0x00, 0x02]),
+        ),
+        (
+            request(0, 0x0c, 3, 2, &params),
+            reply(0, 0x0c, 3, 2, &params),
+        ),
+        (
+            request(0, 0x0c, 5, 3, &[]),
+            reply(0, 0x0c, 5, 3, &[0, 0, 0, 0x11]),
+        ),
+        (
+            request(0, 0x0c, 2, 4, &encode_get(0x0001, 0)),
+            reply(
+                0,
+                0x0c,
+                2,
+                4,
+                &color_page_params(0x0001, 0, &[(4, Rgb { r: 0, g: 0, b: 0 })]),
+            ),
+        ),
+        (
+            request(0, 0x0c, 2, 5, &encode_get(0x0001, 14)),
+            reply(0, 0x0c, 2, 5, &color_page_params(0x0001, 14, &[])),
+        ),
+    ]);
+    let mut device = Device::at(fake, 0x00);
+    assert!(matches!(
+        device.set_per_key(&[update]),
+        Err(HidppError::Verify(_))
+    ));
+}
+
+#[test]
+fn per_key_absent_feature_is_unsupported() {
+    let fake = Fake::new(vec![(
+        request(0, 0, 0, 1, &[0x80, 0x80]),
+        reply(0, 0xff, 0, 0, &[0x01, 0x00, 0x06]),
+    )]);
+    let mut device = Device::at(fake, 0x00);
+    assert_eq!(device.per_key(), Err(HidppError::Unsupported));
+}
