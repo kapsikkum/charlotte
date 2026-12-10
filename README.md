@@ -10,19 +10,23 @@ DLL, no background service.
 
 ## Status
 
-Early. The platform is built, device modules are not.
+Early. The platform and device modules are built; several hardware
+verifications and features remain open.
 
 | Works | Not yet |
 |---|---|
-| Module protocol v1, host, mock module, CLI | Razer laptop module |
-| Config, AC/battery profiles, per-app rules, history, guards | Logitech module |
-| HID transport + Razer/HID++ framing, unit-tested | Lighting, fans, DPI, keybinds |
-| Slint UI shell with live module data | Writing settings from the UI |
-| Module repo tooling + Rust client (signed index, staged install) | Packaging artifacts, tray, hotkeys |
-| Photo → wireframe tracer | Real device wireframes |
+| Module protocol v1, host, mock module, CLI | Tray, hotkeys |
+| Real modules: Logitech HID++, Razer laptop/keyboard/Kraken, Audio (PipeWire), RØDE USB | Per-key lighting (`0x8081`) |
+| Config, AC/battery profiles, per-app rules, history, guards | Repo network fetch (the Rust client verifies/installs but does no fetching) |
+| HID transport + Razer/HID++ framing, unit-tested | Hardware verification for G933 and the Razer Blade laptop module |
+| Slint UI with live module data; settings apply via a worker thread. Single `charlotte` binary forwards CLI flags | Inno Setup / AppImage execution in CI (see `docs/PACKAGING.md`) |
+| Logitech `0x8100` onboard buttons/macros verified on a real G502 HERO (2026-12-09) | HID++ notification parsing (battery polling fallback only) |
+| Module repo tooling + Rust client (signed index, staged install, tested) | Real device wireframes |
+| Photo → wireframe tracer | |
+| Packaging scripts + release workflow (Linux tarball, Windows portable zip, Flatpak) | |
 
-`PLAN.md` §9 has the exact state. `docs/FINDINGS-logitech.md` has what is verified
-on hardware and what is blocked.
+`PLAN.md` §9 has the exact state. `modules/*/CLEANROOM.md` records, per module,
+what has been verified on hardware.
 
 ## Layout
 
@@ -38,7 +42,13 @@ crates/
   engine/       config, profiles, rules, history, guards
   repo/         signed index verify, archive install
 modules/
-  mock/         fake keyboard + mouse, used by tests and the UI
+  mock/             fake keyboard + mouse, used by tests and the UI (dev_only)
+  logitech-hidpp/   Logitech G-series over HID++
+  razer-laptop/     Razer Blade laptops
+  razer-keyboard/   Razer keyboards
+  razer-kraken/     Razer Kraken (HID LampArray)
+  audio-pipewire/   PipeWire audio / headset EQ (Linux)
+  rode-usb/         RØDE USB audio (Linux)
 docs/           protocol, config, platform, packaging, RE findings
 tools/repo      keygen, sign, verify, build index (Node)
 tools/trace     photo → stroke-only SVG
