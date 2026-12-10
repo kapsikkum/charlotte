@@ -769,7 +769,7 @@ counts are not restated here.
 | Razer laptop module | implemented, sim-tested; unverified on Blade hardware | `modules/razer-laptop` (`CLEANROOM.md`) |
 | Razer keyboard / Kraken modules | implemented; each has its own hardware record in its `CLEANROOM.md` | `modules/razer-keyboard`, `modules/razer-kraken` |
 | Logitech RE | LGS 9.02.65 obtained, 90 device manifests, profile/keybind format decoded; G512/G502 X still need G HUB | `docs/FINDINGS-logitech.md` |
-| Logitech module | implemented; `0x8100` onboard profiles, button bindings and macros verified on a real G502 HERO on 2026-12-09. Other settings are gated on probe answers. No hardware feature run is recorded in-tree for the G502 X, G512 or G933 | `modules/logitech-hidpp`, `crates/hidpp` |
+| Logitech module | implemented; `0x8100` onboard profiles, button bindings and macros verified on a real G502 HERO on 2026-12-09. G502 X DPI set/read-back and G512 lighting modes (fixed/breathing/cycle/off, all read back) were live-verified against the attached units in Dec 2026. Other settings are gated on probe answers; G933 remains unverified | `modules/logitech-hidpp`, `crates/hidpp` |
 | Wireframes | traced from product photos; noise cleanup in progress | `modules/*/wireframes`, `docs/WIREFRAMES.md` |
 | Packaging scripts (Linux tarball/AppImage, Windows zip/Inno) | done, smoke-tested with a stand-in binary; see `docs/PACKAGING.md` for what CI actually runs | `packaging/` |
 | Tray, hotkeys | not implemented (`close_to_tray` config toggle is reserved only) | `crates/app/src/state.rs` |

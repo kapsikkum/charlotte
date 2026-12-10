@@ -113,7 +113,7 @@ is **not** used here.
 report rate is `0x8060`. The code probes `0x1814` first, then `0x8060`
 (`crates/hidpp/src/features/report_rate.rs`). If fn 1 does not return one of
 the four known rate codes, the setting is absent rather than exposing nonsense.
-Which feature a given G502 X / G512 answers is not recorded in-tree (see §6).
+On the attached units both answer report rate via the `0x8060` read path (see §6).
 
 ### `0x2201` ADJUSTABLE_DPI
 
@@ -280,6 +280,9 @@ otherwise the reply is `{"timeout":true}`.
   real notifications are not parsed.
 - No store-and-forward retry policy. One request is in flight per device.
 - Hardware has run: the `0x8100` path was verified on a real G502 HERO on
-  2026-12-09 (`modules/logitech-hidpp/CLEANROOM.md`). No hardware feature run
-  is recorded in-tree for the G502 X, G512 or G933; `docs/FINDINGS-logitech.md`
-  (2026-12-04) records enumeration only for those three from that host.
+  2026-12-09 (`modules/logitech-hidpp/CLEANROOM.md`). Against the attached
+  G502 X (`046d:c099`) and G512 (`046d:c33c`), DPI set/read-back on the G502 X
+  and lighting modes (fixed/breathing/cycle/off, each read back) on the G512
+  were live-verified in Dec 2026; `docs/FINDINGS-logitech.md` (2026-12-04)
+  records the earlier enumeration for those three units. The G933 remains
+  unverified.
