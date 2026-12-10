@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "charlotte-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-core",
  "charlotte-device-core",
@@ -729,11 +729,11 @@ dependencies = [
 
 [[package]]
 name = "charlotte-codecs"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "charlotte-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-codecs",
  "charlotte-device-core",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "charlotte-device-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "charlotte-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-device-core",
  "serde",
@@ -764,14 +764,14 @@ dependencies = [
 
 [[package]]
 name = "charlotte-hid"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hidapi",
 ]
 
 [[package]]
 name = "charlotte-hidpp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-codecs",
  "charlotte-hid",
@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "charlotte-module-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-device-core",
  "charlotte-platform",
@@ -790,11 +790,11 @@ dependencies = [
 
 [[package]]
 name = "charlotte-platform"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "charlotte-repo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "rand_core 0.6.4",
@@ -2986,7 +2986,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "logitech-hidpp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-device-core",
  "charlotte-hid",
@@ -4252,7 +4252,7 @@ dependencies = [
 
 [[package]]
 name = "razer-keyboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-codecs",
  "charlotte-device-core",
@@ -4262,7 +4262,7 @@ dependencies = [
 
 [[package]]
 name = "razer-kraken"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "charlotte-hid",
  "serde_json",
@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "razer-laptop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "charlotte-device-core",
