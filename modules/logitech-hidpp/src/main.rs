@@ -957,6 +957,9 @@ fn apply_error(error: HidppError, action: &str) -> ModuleError {
         HidppError::Short => {
             ModuleError::Rejected(format!("device sent a malformed reply for {action}"))
         }
+        HidppError::Verify(message) => {
+            ModuleError::Rejected(format!("device rejected {action}: {message}"))
+        }
     }
 }
 
