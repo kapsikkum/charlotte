@@ -772,7 +772,7 @@ counts are not restated here.
 | Logitech module | implemented; `0x8100` onboard profiles, button bindings and macros verified on a real G502 HERO on 2026-12-09. G502 X DPI set/read-back and G512 lighting modes (fixed/breathing/cycle/off, all read back) were live-verified against the attached units in Dec 2026. Other settings are gated on probe answers; G933 remains unverified | `modules/logitech-hidpp`, `crates/hidpp` |
 | Wireframes | traced from product photos; noise cleanup in progress | `modules/*/wireframes`, `docs/WIREFRAMES.md` |
 | Packaging scripts (Linux tarball/AppImage, Windows zip/Inno) | done, smoke-tested with a stand-in binary; see `docs/PACKAGING.md` for what CI actually runs | `packaging/` |
-| Tray, hotkeys | not implemented (`close_to_tray` config toggle is reserved only) | `crates/app/src/state.rs` |
+| Tray, hotkeys | tray done in the app shell (Slint `SystemTrayIcon`, close-to-tray/start-minimized wired); hotkeys not started | `crates/app/src/tray.rs`, `crates/platform` traits |
 
 Known gaps:
 

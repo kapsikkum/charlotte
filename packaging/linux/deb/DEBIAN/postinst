@@ -1,0 +1,15 @@
+#!/bin/sh
+# Reload udev rules so the shipped 60-charlotte.rules takes effect without
+# a reboot. Best-effort: containers and minimal systems may have no udevadm.
+set -e
+
+case "$1" in
+configure)
+	if command -v udevadm >/dev/null 2>&1; then
+		udevadm control --reload-rules || true
+		udevadm trigger || true
+	fi
+	;;
+esac
+
+exit 0
