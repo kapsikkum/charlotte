@@ -93,6 +93,17 @@ modules:
         url: https://gitlab.freedesktop.org/pipewire/wireplumber/-/archive/0.5.12/wireplumber-0.5.12.tar.gz
         sha256: 0ce5cd48087bc5b559d7e1a947e9e0adb2a9b6f1dabd984af801f30fbba5e19c
 
+  # alsa-utils 1.2.14 needs libasound headers >= 1.2.13; the 24.08 SDK ships
+  # older headers, so build alsa-lib from source first.
+  - name: alsa-lib
+    config-opts:
+      - --disable-python
+      - --disable-alisp
+    sources:
+      - type: archive
+        url: https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.14.tar.bz2
+        sha256: 500d576fb9a1a343a0a867e0f460fdfe6d6431c7a907492e852adce5b6b4b4fa
+
   # Only `amixer` is used (headset mic gain and sidetone live in the USB
   # audio mixer). It needs /dev/snd, covered by --device=all.
   - name: alsa-utils
