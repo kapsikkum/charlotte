@@ -24,7 +24,11 @@ sha256sums=()
 
 build() {
   cd "$startdir"
-  # (link diagnostics only; see ci.yml arch job)
+  # ld.lld searches static archives single-pass; zstd-sys/ring-sys archives
+  # can precede the rlibs referencing them (undefined ZSTD_*/ring_core_*).
+  # The wrapper opens --start-group after -Wl,-Bstatic so archives rescan.
+  install -Dm755 packaging/arch/gcc-wrapper.py "$srcdir/gcc-wrapper.py"
+  export RUSTFLAGS="${RUSTFLAGS} -C linker=$srcdir/gcc-wrapper.py"
   cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
   install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
   install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
