@@ -17,4 +17,5 @@ for arg in args:
     if arg == "-Wl,-Bstatic":
         out.append("-Wl,--start-group")
 out.append("-Wl,--end-group")
+print("WRAPARGS:start-group=%d end-group=%d nargs=%d" % (out.count("-Wl,--start-group"), out.count("-Wl,--end-group"), len(out)), file=sys.stderr)
 os.execvp("cc", ["cc"] + out)

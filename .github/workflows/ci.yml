@@ -110,6 +110,9 @@ jobs:
             grep -aoE '.{0,45}zstd.{0,45}' /tmp/makepkg.clean.log | head -6 | while read -r line; do
               echo "::error title=arch ztok::$(echo "$line" | cut -c1-300)"
             done
+            grep -am3 'WRAPARGS' /tmp/makepkg.clean.log | while read -r line; do
+              echo "::error title=arch wrap::$(echo "$line" | cut -c1-300)"
+            done
           fi
           exit $rc
       - uses: actions/upload-artifact@v4
