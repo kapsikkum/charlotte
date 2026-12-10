@@ -71,10 +71,11 @@ def main():
             continue
         out.append(arg)
     # ring's C archive rides inside the libring rlib bundle, but Arch's
-    # ld.lld still misses some members (OPENSSL_cpuid_setup) even with the
-    # rlib whole-archived. Appending the archive file itself (plain, not
-    # whole-archive) at the end pulls only still-undefined members, so no
-    # duplicate definitions arise from the bundled copies.
+    # ld.lld misses some bundled members (OPENSSL_cpuid_setup) even with
+    # the rlib whole-archived. Append the archive file itself at the end,
+    # whole-archive: members already pulled from the bundle would
+    # duplicate, so allow multiple definitions (first wins; copies are
+    # identical objects from the same build).
     for directory in search_dirs:
         try:
             names = os.listdir(directory)
@@ -82,17 +83,8 @@ def main():
             continue
         for name in sorted(names):
             if name.startswith("libring_core_") and name.endswith(".a") and "__test" not in name:
-                path = os.path.join(directory, name)
-                out.append(path)
-                probe = subprocess.run(
-                    ["nm", path], capture_output=True, text=True, check=False
-                ).stdout
-                hits = [ln for ln in probe.splitlines() if "OPENSSL_cpuid_setup" in ln]
-                print(
-                    "WRAPNM:%s cpuid_defs=%d first=%s"
-                    % (name, len(hits), hits[0][:120] if hits else "-"),
-                    file=sys.stderr,
-                )
+                out += ["--allow-multiple-definition", "--whole-archive",
+                        os.path.join(directory, name), "--no-whole-archive"]
     def print_file_name(name):
         found = subprocess.run(
             ["cc", "-print-file-name=" + name],
