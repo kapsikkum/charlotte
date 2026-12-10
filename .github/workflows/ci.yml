@@ -86,7 +86,15 @@ jobs:
         run: |
           chown -R builder "$GITHUB_WORKSPACE"
           cp packaging/arch/PKGBUILD "$GITHUB_WORKSPACE/PKGBUILD"
-          su builder -c "cd '$GITHUB_WORKSPACE' && makepkg -s --noconfirm"
+          set +e
+          su builder -c "cd '$GITHUB_WORKSPACE' && makepkg -s --noconfirm" > /tmp/makepkg.log 2>&1
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            { echo '## makepkg failure tail'; echo '```'; tail -60 /tmp/makepkg.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            err=$(grep -m1 -E '^(error|==> ERROR)' /tmp/makepkg.log | tr -d '\r' | cut -c1-300)
+            [ -n "$err" ] && echo "::error title=arch build::$err"
+          fi
+          exit $rc
       - uses: actions/upload-artifact@v4
         with:
           name: arch-package
