@@ -424,6 +424,9 @@ pub fn apply_bundle(ui: &AppWindow, view: &View) {
 /// Bind the persisted application state the settings screen shows.
 pub fn apply_settings(ui: &AppWindow, view: &View) {
     ui.set_settings_config_path(view.config_path.display().to_string().into());
+    ui.set_settings_start_minimized(view.start_minimized);
+    ui.set_settings_close_to_tray(view.close_to_tray);
+    ui.set_settings_tray_available(view.tray_available);
 }
 
 /// Real version, paths, and build target for the About screen.
