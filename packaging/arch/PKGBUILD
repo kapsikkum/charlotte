@@ -17,8 +17,9 @@ depends=(
   'libxi'
   'libxrandr'
   'systemd-libs'
+  'openssl'
 )
-makedepends=('cargo' 'rust' 'pkgconf' 'zstd')
+makedepends=('cargo' 'rust' 'pkgconf' 'openssl' 'zstd')
 source=()
 sha256sums=()
 
