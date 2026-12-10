@@ -28,9 +28,11 @@ modules:
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
         sh rustup-init.sh -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
         cargo --version
-      - cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-laptop
+      - cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
       - install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
       - install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
+      - install -Dm755 target/release/razer-keyboard modules/razer-keyboard/bin/razer-keyboard
+      - install -Dm755 target/release/razer-kraken modules/razer-kraken/bin/razer-kraken
       - install -Dm755 packaging/flatpak/charlotte-wrapper.sh /app/bin/charlotte
       - install -Dm755 target/release/charlotte /app/libexec/charlotte
       - install -Dm644 packaging/linux/charlotte.desktop /app/share/applications/org.charlotte.Charlotte.desktop
@@ -48,7 +50,7 @@ modules:
       - install -Dm644 packaging/flatpak/org.charlotte.Charlotte.metainfo.xml /app/share/metainfo/org.charlotte.Charlotte.metainfo.xml
       - install -Dm644 packaging/linux/60-charlotte.rules /app/share/charlotte/60-charlotte.rules
       - mkdir -p /app/lib/charlotte/modules
-      - cp -r modules/logitech-hidpp modules/razer-laptop /app/lib/charlotte/modules/
+      - cp -r modules/logitech-hidpp modules/razer-laptop modules/razer-keyboard modules/razer-kraken /app/lib/charlotte/modules/
     sources:
       - type: dir
         path: ../..

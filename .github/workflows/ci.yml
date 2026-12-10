@@ -106,12 +106,14 @@ jobs:
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
             zstd
       - name: build
-        run: cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-laptop
+        run: cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
       - name: module binaries
         run: |
-          mkdir -p modules/logitech-hidpp/bin modules/razer-laptop/bin
+          mkdir -p modules/logitech-hidpp/bin modules/razer-laptop/bin modules/razer-keyboard/bin modules/razer-kraken/bin
           cp target/release/logitech-hidpp modules/logitech-hidpp/bin/
           cp target/release/razer-laptop modules/razer-laptop/bin/
+          cp target/release/razer-keyboard modules/razer-keyboard/bin/
+          cp target/release/razer-kraken modules/razer-kraken/bin/
       - name: package
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)

@@ -81,7 +81,7 @@
                 "librazer-0.12.0" = "sha256-dLyFV9dgKsIlcikjWtTb3DoX+N+Hz7cQUdYO+LA3F4A=";
               };
             };
-            cargoBuildFlags = [ "-p" "charlotte-app" "-p" "logitech-hidpp" "-p" "razer-laptop" ];
+            cargoBuildFlags = [ "-p" "charlotte-app" "-p" "logitech-hidpp" "-p" "razer-keyboard" "-p" "razer-kraken" "-p" "razer-laptop" ];
 
             nativeBuildInputs = with pkgs; [ pkg-config makeWrapper ];
 
@@ -110,7 +110,9 @@
               done
               install -Dm755 $out/bin/logitech-hidpp $out/lib/charlotte/modules/logitech-hidpp/bin/logitech-hidpp
               install -Dm755 $out/bin/razer-laptop $out/lib/charlotte/modules/razer-laptop/bin/razer-laptop
-              rm -f $out/bin/logitech-hidpp $out/bin/razer-laptop
+              install -Dm755 $out/bin/razer-keyboard $out/lib/charlotte/modules/razer-keyboard/bin/razer-keyboard
+              install -Dm755 $out/bin/razer-kraken $out/lib/charlotte/modules/razer-kraken/bin/razer-kraken
+              rm -f $out/bin/logitech-hidpp $out/bin/razer-laptop $out/bin/razer-keyboard $out/bin/razer-kraken
               install -Dm644 packaging/linux/charlotte.desktop \
                 $out/share/applications/charlotte.desktop
               install -Dm644 design/logo.svg \

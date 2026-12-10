@@ -300,6 +300,7 @@ readable by older cores. `Value` in Rust stores unknown shapes as raw JSON.
 | `unit_id` | string | no | Serial / HID++ unit id; identity for config and history. |
 | `transport` | `"usb"` or `{"receiver":{"slot":N}}` | yes | Slot is 0–255. |
 | `wireframe` | string | no | Module-shipped SVG path or inline markup. |
+| `class` | string | no | Icon hint: `laptop`, `keyboard`, `mouse`, `headset` or `microphone`. The host prefers it over any guess from `pid` or `model`; unknown values are ignored by the host and preserved. |
 | `panels` | array | no | Display grouping, see §5.3. |
 | `settings` | object | no | Key → capability descriptor, see §5.4. |
 

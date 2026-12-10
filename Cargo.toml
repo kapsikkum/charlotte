@@ -12,6 +12,8 @@ members = [
   "crates/platform",
   "crates/repo",
   "modules/logitech-hidpp",
+  "modules/razer-keyboard",
+  "modules/razer-kraken",
   "modules/razer-laptop",
 ]
 

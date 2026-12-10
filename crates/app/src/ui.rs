@@ -402,6 +402,7 @@ mod tests {
             unit_id: Some("UNIT-1".to_owned()),
             transport: Transport::Usb,
             wireframe: None,
+            class: None,
             panels,
             settings: settings
                 .into_iter()

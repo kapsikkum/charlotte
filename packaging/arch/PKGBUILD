@@ -24,9 +24,11 @@ sha256sums=()
 
 build() {
   cd "$startdir"
-  cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-laptop
+  cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
   install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
   install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
+  install -Dm755 target/release/razer-keyboard modules/razer-keyboard/bin/razer-keyboard
+  install -Dm755 target/release/razer-kraken modules/razer-kraken/bin/razer-kraken
 }
 
 package() {
