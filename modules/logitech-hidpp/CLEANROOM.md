@@ -221,6 +221,11 @@ at device index `0xff`; `0x8080` is feature index `0x0c`, version 2;
   before and after. The key was restored to black, flushed, and read back
   black. A single-entry fn 3 fits a long report; the codec selects the
   very-long report only when the payload needs it.
+- The same write through the shipped module (`apply lighting.keys
+  {"a": "#ff00ff"}`) returned that map as `actual`, a fresh `read`
+  confirmed it with the zone effect unchanged, and `apply {}` restored the
+  all-black state. That apply also exercises the multi-frame very-long
+  path (blackouts for the other 103 grid keys).
 - Layout: the 104 physical keys (function row 16, number 21, QWERTY 21,
   ASDF 16, ZXCV 17, bottom 13) match both the fn 2 ids and the wireframe
   grid — six rows, not the descriptor's earlier inferred 5×15, which was
