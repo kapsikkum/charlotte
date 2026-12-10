@@ -306,18 +306,6 @@ Nothing arriving answers `{"timeout":true}`.
   means probing slots with no device paired. Until a receiver-attached
   device is available to verify against, slots stay undiscovered rather
   than guessed.
-- No `0x8081` per-key lighting, `0x8060` report rate, onboard profiles, macros,
-  EQ/audio, or firmware updates.
-- Notifications are decoded only for the layouts in §3; other event
-  functions (including `0x1b04` raw-XY/analytics/raw-wheel, which need
-  diversion this stack never enables) are skipped, not guessed.
-- No store-and-forward retry policy. One request is in flight per device.
-- Verified on hardware 2026-12-10: the module `events` op on a wired
-  G502 X (`046d:c099`) and G512 (`046d:c33c`) answers within the requested
-  timeout with `{"timeout":true}` when idle. Both wired units report no
-  battery feature, so no battery notification or fallback poll was
-  exercised on hardware; notification decoding is covered by scripted
-  frames. The G933 node (`/dev/hidraw4`) was root-only at the time.
 - No `0x8081` per-key lighting (the G512's 5x15 layout is descriptor data
   only; no per-key setting is emitted), no EQ/audio, and no firmware updates.
 - `0x8060` report rate is implemented as a fallback after `0x1814`
