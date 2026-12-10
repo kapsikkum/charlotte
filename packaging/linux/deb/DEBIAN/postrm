@@ -1,0 +1,15 @@
+#!/bin/sh
+# Reload udev rules after removal so the retracted 60-charlotte.rules stops
+# applying. Best-effort: containers and minimal systems may have no udevadm.
+set -e
+
+case "$1" in
+remove | purge)
+	if command -v udevadm >/dev/null 2>&1; then
+		udevadm control --reload-rules || true
+		udevadm trigger || true
+	fi
+	;;
+esac
+
+exit 0
