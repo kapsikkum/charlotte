@@ -61,6 +61,41 @@ pub fn read<T: HidppTransport>(device: &mut Device<T>) -> Result<BatteryStatus, 
     parse(&reply)
 }
 
+/// Decode a legacy `0x1000` BATTERY_STATUS payload:
+/// `[discharge_level, next_level, status]`.
+///
+/// The status byte shares the unified-battery values `0..=7`. Byte 1 is the
+/// next lower charge step the firmware will report; [`BatteryStatus`] has no
+/// field for it, so `level_flags` is `0` here rather than the threshold.
+/// A zero reading while discharging is a real empty battery, zero while full
+/// is 100 %, and zero in any other state means unknown.
+pub fn parse_legacy(reply: &[u8]) -> Result<BatteryStatus, HidppError> {
+    if reply.len() < 3 {
+        return Err(HidppError::Short);
+    }
+    let level = reply[0];
+    let status_byte = reply[2];
+    if level > 100 || status_byte > 7 {
+        return Err(HidppError::Short);
+    }
+    let level = match (level, status_byte) {
+        (0, status::DISCHARGING) => Some(0),
+        (0, status::FULL) => Some(100),
+        (0, _) => None,
+        (level, _) => Some(level),
+    };
+    Ok(BatteryStatus {
+        level,
+        level_flags: 0,
+        status: status_byte,
+        charging: matches!(status_byte, status::RECHARGING | status::SLOW_RECHARGE),
+        external_power: matches!(
+            status_byte,
+            status::RECHARGING | status::ALMOST_FULL | status::FULL | status::SLOW_RECHARGE
+        ),
+    })
+}
+
 /// Decode a `[level, level_flags, status, ...]` payload.
 pub fn parse(reply: &[u8]) -> Result<BatteryStatus, HidppError> {
     if reply.len() < 3 {

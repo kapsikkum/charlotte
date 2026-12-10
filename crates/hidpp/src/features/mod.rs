@@ -21,6 +21,10 @@ pub const FEATURE_FIRMWARE: u16 = 0x0003;
 pub const FEATURE_NAME: u16 = 0x0005;
 /// `UNIFIED_BATTERY`.
 pub const FEATURE_BATTERY: u16 = 0x1004;
+/// `BATTERY_STATUS` (legacy battery source, event layout only here).
+pub const FEATURE_BATTERY_LEGACY: u16 = 0x1000;
+/// `WIRELESS_DEVICE_STATUS` (event-only reconnection broadcast).
+pub const FEATURE_WIRELESS_STATUS: u16 = 0x1d4b;
 /// `LED_CONTROL` (legacy, monochrome).
 pub const FEATURE_LEGACY_LED: u16 = 0x1300;
 /// `REPORT_RATE`.

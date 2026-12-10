@@ -20,14 +20,17 @@ pub mod descriptor;
 pub mod device;
 mod error;
 pub mod features;
+pub mod notifications;
 mod transport;
 
 pub use device::{Device, FeatureInfo};
 pub use error::HidppError;
+pub use notifications::{Notification, WirelessStatus};
 pub use transport::HidppTransport;
 
 /// Feature id constants, re-exported for callers that log or match on them.
 pub use features::{
-    FEATURE_BATTERY, FEATURE_CONTROLS, FEATURE_DPI, FEATURE_FIRMWARE, FEATURE_LED_EFFECTS,
-    FEATURE_LEGACY_LED, FEATURE_NAME, FEATURE_ONBOARD, FEATURE_REPORT_RATE,
+    FEATURE_BATTERY, FEATURE_BATTERY_LEGACY, FEATURE_CONTROLS, FEATURE_DPI, FEATURE_FIRMWARE,
+    FEATURE_LED_EFFECTS, FEATURE_LEGACY_LED, FEATURE_NAME, FEATURE_ONBOARD, FEATURE_REPORT_RATE,
+    FEATURE_WIRELESS_STATUS,
 };
