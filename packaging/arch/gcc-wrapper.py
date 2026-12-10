@@ -107,11 +107,16 @@ def main():
                                 # The definition is GLOBAL HIDDEN; Arch's
                                 # ld.lld will not bind it to the reference.
                                 # Globalize it on our extracted copy.
-                                subprocess.run(
+                                oc = subprocess.run(
                                     ["objcopy",
                                      "--globalize-symbol=ring_core_0_17_14__OPENSSL_cpuid_setup",
                                      extracted],
-                                    capture_output=True, check=False,
+                                    capture_output=True, text=True, check=False,
+                                )
+                                print(
+                                    "WRAPOC:rc=%d err=%s"
+                                    % (oc.returncode, (oc.stderr or "").strip().splitlines()[0][:120] if oc.stderr.strip() else "-"),
+                                    file=sys.stderr,
                                 )
                                 extracted_objs.append(extracted)
     if extracted_objs:
@@ -146,12 +151,10 @@ def main():
     vis = "-"
     if extracted_objs:
         probe = subprocess.run(
-            ["readelf", "-sW", extracted_objs[0]], capture_output=True, text=True, check=False
+            ["nm", extracted_objs[0]], capture_output=True, text=True, check=False
         ).stdout
-        for ln in probe.splitlines():
-            if "OPENSSL_cpuid_setup" in ln and "UND" not in ln:
-                vis = ln.strip()[:100]
-                break
+        hits = [ln.strip()[:100] for ln in probe.splitlines() if "cpuid" in ln.lower()]
+        vis = "|".join(hits[:3]) if hits else "-"
     idxs = [i for i, p in enumerate(out) if p in extracted_objs]
     print(
         "WRAPDIAG:ver=%s idx=%s vis=%s outlen=%d"

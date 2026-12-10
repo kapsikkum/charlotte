@@ -128,6 +128,9 @@ jobs:
             grep -am3 'WRAPNM' /tmp/makepkg.clean.log | while read -r line; do
               echo "::error title=arch nm::$(echo "$line" | cut -c1-300)"
             done
+            grep -am3 'WRAPOC' /tmp/makepkg.clean.log | while read -r line; do
+              echo "::error title=arch oc::$(echo "$line" | cut -c1-300)"
+            done
             grep -am3 'WRAPEXT' /tmp/makepkg.clean.log | while read -r line; do
               echo "::error title=arch ext::$(echo "$line" | cut -c1-300)"
             done
