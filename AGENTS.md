@@ -38,6 +38,13 @@ a product name.
 7. **Licensing.** Core is MIT. A module is an independent work and may carry its
    own licence, but no GPL/ proprietary code may be copied into this repository.
    By contributing you agree your changes are MIT.
+8. **Sign commits; push with local git.** Commits are SSH-signed
+   (`gpg.format = ssh`, `commit.gpgsign = true`). Push from a local clone over
+   SSH (`git@github.com:kapsikkum/charlotte.git`) so signatures survive and
+   GitHub shows them Verified. Never push through the GitHub API
+   (`push_files` creates unsigned commits). If ssh rejects the user config
+   (`Bad owner or permissions`), use
+   `GIT_SSH_COMMAND="ssh -F /dev/null -o IdentitiesOnly=yes"`.
 
 ## Layout
 
