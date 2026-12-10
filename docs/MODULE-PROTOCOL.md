@@ -340,6 +340,19 @@ in. Unknown fields and unknown kinds are preserved.
 | `buttons` | array of `{id,label}` | buttons |
 | `action` | string | action |
 
+Optional `extra` fields on `buttons` (all compatible additions): `options`
+(each `{value,label}` may carry `label_from: {setting,id,field}` so the label
+follows another setting's value, e.g. a macro's name), `keys` (key names the
+device can encode; enables "press a combo" capture) and `custom_hint` (example
+text for typing a raw action). Button values stay `id → action string`.
+
+The `macro_editor` kind: `buttons` lists the slots (`id`, `label`); `extra`
+carries `modes`, `step_kinds` (each with the `fields` it uses), `limits` and
+`keys`. The value is `slot → {name, mode, count, interval_ms, hold_ms,
+steps:[{type, keys, ms, hold_ms}], script}`. Apply sends the same shape (or a
+plain script string for the advanced path); the module validates, writes,
+reads back and returns `actual`. Rejections are typed errors with a reason.
+
 Kinds:
 
 | Kind | Renders |
@@ -354,6 +367,7 @@ Kinds:
 | `readout` | Read-only value. |
 | `chart` | Series from host history. |
 | `action` | Button that runs a module-declared action key. |
+| `text_map` | Editable text per entry. `buttons` lists the entries (`id`, `label`); the value is an object `id → string` (for example macro scripts). The host sends one entry per edit as `{"<id>": "<text>"}`; the module validates the text and the `apply` read-back returns the full map. Hosts that do not know the kind show it as unsupported. |
 
 `matrix` layout:
 
@@ -416,12 +430,44 @@ request, so the host kills the module and reports a crash/timeout.
   (v1 host behaviour is to route by `device`, and unknown devices are a module
   bug).
 
+### 5.5 One card per physical device
+
+Several modules may drive the same physical device (for example a headset's
+USB audio side and its HID lighting side). The host shows them as one card
+when two or more modules each report exactly one device with the same
+`vendor` (case-insensitive) and `pid`. Panels with the same `id` are joined;
+other panels are appended. Every setting stays routed to the module and
+`DeviceInfo.id` that declared it, so `read`, `apply` and the per-unit identity
+(`unit_id`, config keys) are unchanged. Units are never merged within one
+module, and a `pid` that is reported more than once by any module is left
+unmerged because the pairing would be a guess. Modules should therefore agree
+on `vendor` and report the model without repeating the vendor (`"Kraken V4
+X"`, not `"Razer Kraken V4 X"`); the host also drops a repeated vendor prefix
+from the displayed name.
+
+Live refresh: the host re-reads (`read`) the device on screen about every
+1.5 s, never while the user is editing and never more than one read at a time.
+A device may add an optional `refresh_ms` (integer) to its `DeviceInfo` to ask
+for a slower rate when a read is costly (it runs subprocesses); reads that
+fail or are slow back off automatically. `read` must not change the device.
+
+`macro_editor` step kinds may include `click`, `mouse_down` and `mouse_up`
+(field `button`: `left`, `right`, `middle`, `back`, `forward`). The setting's
+`extra.mouse_buttons` lists the buttons the module can actually store; the
+host records and accepts only those and reports the rest as skipped, and the
+module refuses others with a reason.
+
 ## 8. Compatibility rules
 
 - Adding an optional field is a compatible change. All readers must ignore
   unknown fields; the Rust types preserve them in `extra`.
 - Adding a new setting kind or event kind is compatible; readers keep the raw
   value.
+  Added in v1 this way: the optional `DeviceInfo.class` and the `text_map`
+  setting kind, then `macro_editor`. The `class` value `microphone` was added
+  the same way: a host that predates it ignores the value and guesses an icon.
+  The `buttons` kind is editable when its value is an object
+  `id → action string`; the legacy array value stays read-only.
 - Unknown setting keys and unknown value shapes must round-trip untouched.
 - Changing existing field meaning, removing a field, or changing the handshake is
   an ABI bump. v1 accepts only `abi = 1`.

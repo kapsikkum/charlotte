@@ -7,11 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use charlotte_device_core::{
     Change, DeviceInfo, ModuleManifest, Panel, SettingCaps, SettingKind, Snapshot, Transport, Value,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
+
+use crate::macros::{MacroDraft, MacroSpec};
 
 /// Navigation indices used by the `nav` callback.
 pub const VIEW_DEVICES: i32 = 0;
@@ -33,6 +36,7 @@ pub enum DeviceClass {
     Keyboard,
     Mouse,
     Headset,
+    Microphone,
 }
 
 impl DeviceClass {
@@ -43,16 +47,18 @@ impl DeviceClass {
             DeviceClass::Keyboard => 1,
             DeviceClass::Mouse => 2,
             DeviceClass::Headset => 3,
+            DeviceClass::Microphone => 5,
         }
     }
 
-    /// Stage order: laptop, keyboard, mouse, headset.
+    /// Stage order: laptop, keyboard, mouse, headset, microphone.
     pub fn rank(self) -> u8 {
         match self {
             DeviceClass::Laptop => 0,
             DeviceClass::Keyboard => 1,
             DeviceClass::Mouse => 2,
             DeviceClass::Headset => 3,
+            DeviceClass::Microphone => 4,
         }
     }
 
@@ -63,6 +69,7 @@ impl DeviceClass {
             DeviceClass::Keyboard => Wireframe::GenericKeyboard,
             DeviceClass::Mouse => Wireframe::GenericMouse,
             DeviceClass::Headset => Wireframe::GenericHeadset,
+            DeviceClass::Microphone => Wireframe::GenericMicrophone,
         }
     }
 }
@@ -79,6 +86,7 @@ pub enum Wireframe {
     GenericKeyboard,
     GenericMouse,
     GenericHeadset,
+    GenericMicrophone,
 }
 
 impl Wireframe {
@@ -92,6 +100,7 @@ impl Wireframe {
             Wireframe::GenericKeyboard => 5,
             Wireframe::GenericMouse => 6,
             Wireframe::GenericHeadset => 7,
+            Wireframe::GenericMicrophone => 8,
         }
     }
 }
@@ -159,6 +168,46 @@ pub enum BlockVm {
         label: String,
         value: String,
     },
+    /// One editable text entry (`key` is the entry id inside the setting's
+    /// map). Committed as `key=text`.
+    Text {
+        label: String,
+        value: String,
+        key: String,
+        setting: usize,
+    },
+    /// One button whose action is chosen from the module's declared choices.
+    ActionPick {
+        label: String,
+        /// Button id inside the setting's map; committed `key=value`.
+        key: String,
+        /// Name of the action now assigned.
+        current_label: String,
+        /// Raw value now assigned, for highlighting it in the picker.
+        current: String,
+        choices: Arc<Vec<ChoiceVm>>,
+        /// Key names the module accepts; empty when it did not declare any.
+        keys: Arc<Vec<String>>,
+        /// Example of a custom value, shown as the placeholder.
+        hint: String,
+        setting: usize,
+    },
+    /// One macro slot, opened in the macro editor.
+    MacroSlot {
+        label: String,
+        key: String,
+        summary: String,
+        spec: Arc<MacroSpec>,
+        draft: MacroDraft,
+        setting: usize,
+    },
+}
+
+/// One selectable action: the value sent to the module and its display name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChoiceVm {
+    pub value: String,
+    pub label: String,
 }
 
 /// One remappable button and the action the device currently reports.
@@ -451,7 +500,12 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
                 label: label_for(info.settings.get(key), key),
             });
             let caps = info.settings.get(key).expect("key came from settings");
-            blocks.extend(block_vms(caps, setting, snapshot.state.get(key)));
+            blocks.extend(block_vms(
+                caps,
+                setting,
+                snapshot.state.get(key),
+                &snapshot.state,
+            ));
         }
         panels.push(PanelVm {
             id: "other".to_owned(),
@@ -565,7 +619,12 @@ fn panel_vm(
             Some(caps) => {
                 matrix |= caps.kind == SettingKind::Matrix;
                 buttons |= caps.kind == SettingKind::Buttons;
-                blocks.extend(block_vms(caps, setting, snapshot.state.get(key)));
+                blocks.extend(block_vms(
+                    caps,
+                    setting,
+                    snapshot.state.get(key),
+                    &snapshot.state,
+                ));
             }
             None => blocks.push(BlockVm::Readout {
                 label: key.clone(),
@@ -603,7 +662,12 @@ fn panel_vm(
 
 /// Map one capability descriptor to one or more controls. Interactive kinds
 /// carry the setting index the Slint callback sends back.
-fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec<BlockVm> {
+fn block_vms(
+    caps: &SettingCaps,
+    setting: usize,
+    current: Option<&Value>,
+    state: &BTreeMap<String, Value>,
+) -> Vec<BlockVm> {
     let label = || {
         if caps.label.is_empty() {
             caps.kind.as_str().to_owned()
@@ -819,6 +883,10 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                 }
                 _ => {}
             }
+            let editable = matches!(value, Some(Value::Other(JsonValue::Object(_))));
+            if editable && !caps.options.is_empty() {
+                return action_pick_blocks(caps, setting, &tasks, state);
+            }
             let writable = caps
                 .extra
                 .get("writable")
@@ -872,6 +940,28 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
             label: label(),
             setting,
         }],
+        SettingKind::Other(kind) if kind == "macro_editor" => {
+            macro_slot_blocks(caps, setting, value, &label())
+        }
+        SettingKind::Other(kind) if kind == "text_map" => caps
+            .buttons
+            .iter()
+            .map(|entry| BlockVm::Text {
+                label: if entry.label.is_empty() {
+                    entry.id.clone()
+                } else {
+                    entry.label.clone()
+                },
+                value: value
+                    .and_then(object_map)
+                    .and_then(|map| map.get(&entry.id))
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                key: entry.id.clone(),
+                setting,
+            })
+            .collect(),
         SettingKind::Other(kind) => vec![BlockVm::Readout {
             label: label(),
             value: format!("unsupported kind `{kind}`"),
@@ -1035,6 +1125,8 @@ pub fn parse_setting_value(
             _ => Err(format!("`{raw}` is not an action trigger")),
         },
         SettingKind::Readout | SettingKind::Chart => Err("this setting is read-only".to_owned()),
+        SettingKind::Other(kind) if kind == "text_map" => parse_text_map(caps, raw),
+        SettingKind::Other(kind) if kind == "macro_editor" => parse_macro_map(caps, raw),
         SettingKind::Other(kind) => Err(format!("setting kind `{kind}` is not editable")),
     }
 }
@@ -1234,6 +1326,194 @@ pub fn empty_state(devices: &[DeviceVm]) -> bool {
 #[allow(dead_code)]
 pub fn panel_count(device: &DeviceVm) -> usize {
     device.panels.len()
+}
+
+/// that follow user edits (`label_from`).
+fn linked_name(
+    option: &charlotte_device_core::EnumOption,
+    state: &BTreeMap<String, Value>,
+) -> Option<String> {
+    let link = option.extra.get("label_from")?;
+    let setting = link.get("setting")?.as_str()?;
+    let id = link.get("id")?.as_str()?;
+    let field = link.get("field")?.as_str()?;
+    let name = object_map(state.get(setting)?)?
+        .get(id)?
+        .get(field)?
+        .as_str()?
+        .trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// One picker row per button, for a `buttons` setting that declares choices.
+fn action_pick_blocks(
+    caps: &SettingCaps,
+    setting: usize,
+    assigned: &BTreeMap<&str, String>,
+    state: &BTreeMap<String, Value>,
+) -> Vec<BlockVm> {
+    let choices: Arc<Vec<ChoiceVm>> = Arc::new(
+        caps.options
+            .iter()
+            .map(|option| {
+                let value = value_text(&option.value);
+                let base = if option.label.is_empty() {
+                    value.clone()
+                } else {
+                    option.label.clone()
+                };
+                let label = match linked_name(option, state) {
+                    Some(name) => format!("{base} · {name}"),
+                    None => base,
+                };
+                ChoiceVm { value, label }
+            })
+            .collect(),
+    );
+    let keys: Arc<Vec<String>> = Arc::new(
+        caps.extra
+            .get("keys")
+            .and_then(JsonValue::as_array)
+            .map(|keys| {
+                keys.iter()
+                    .filter_map(|key| key.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    );
+    let hint = caps
+        .extra
+        .get("custom_hint")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    caps.buttons
+        .iter()
+        .map(|button| {
+            let current = assigned
+                .get(button.id.as_str())
+                .cloned()
+                .unwrap_or_default();
+            let current_label = choices
+                .iter()
+                .find(|choice| choice.value == current)
+                .map(|choice| choice.label.clone())
+                .unwrap_or_else(|| prettify_action(&current));
+            BlockVm::ActionPick {
+                label: if button.label.is_empty() {
+                    button.id.clone()
+                } else {
+                    button.label.clone()
+                },
+                key: button.id.clone(),
+                current_label,
+                current,
+                choices: Arc::clone(&choices),
+                keys: Arc::clone(&keys),
+                hint: hint.clone(),
+                setting,
+            }
+        })
+        .collect()
+}
+
+/// One row per macro slot for a `macro_editor` setting.
+fn macro_slot_blocks(
+    caps: &SettingCaps,
+    setting: usize,
+    value: Option<&Value>,
+    title: &str,
+) -> Vec<BlockVm> {
+    let Some(spec) = MacroSpec::from_caps(caps) else {
+        return vec![BlockVm::Readout {
+            label: title.to_owned(),
+            value: "module declared no macro modes or step kinds".to_owned(),
+        }];
+    };
+    let spec = Arc::new(spec);
+    let map = value.and_then(object_map);
+    caps.buttons
+        .iter()
+        .map(|slot| {
+            let draft = MacroDraft::from_value(map.and_then(|map| map.get(&slot.id)), &spec);
+            let mut summary = draft.summary(&spec);
+            if !draft.name.is_empty() {
+                summary = format!("{} · {summary}", draft.name);
+            }
+            BlockVm::MacroSlot {
+                label: if slot.label.is_empty() {
+                    slot.id.clone()
+                } else {
+                    slot.label.clone()
+                },
+                key: slot.id.clone(),
+                summary,
+                spec: Arc::clone(&spec),
+                draft,
+                setting,
+            }
+        })
+        .collect()
+}
+
+/// `key:ctrl+a` reads "Key: ctrl+a", anything else is shown as it is.
+fn prettify_action(raw: &str) -> String {
+    match raw.split_once(':') {
+        Some(("key", rest)) => format!("Key: {rest}"),
+        _ if raw.is_empty() => "—".to_owned(),
+        _ => raw.to_owned(),
+    }
+}
+
+/// `key=text` (one entry, as the text editor sends it) as a one-entry object.
+fn single_entry(raw: &str) -> Option<JsonValue> {
+    if raw.starts_with('{') {
+        return None;
+    }
+    let (key, text) = raw.split_once('=')?;
+    Some(serde_json::json!({ key.trim(): text.trim() }))
+}
+
+/// Entry ids must be declared in `buttons`; the module validates the text.
+fn parse_text_map(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
+    let value = match single_entry(raw) {
+        Some(value) => value,
+        None => serde_json::from_str(raw)
+            .map_err(|error| format!("value must be `id=text` or JSON: {error}"))?,
+    };
+    let JsonValue::Object(map) = value else {
+        return Err("value must be a JSON object".to_owned());
+    };
+    for (id, text) in &map {
+        if !caps.buttons.iter().any(|entry| &entry.id == id) {
+            return Err(format!("`{id}` is not a declared entry"));
+        }
+        if !text.is_string() {
+            return Err(format!("entry `{id}` must be text"));
+        }
+    }
+    Ok(Value::Other(JsonValue::Object(map)))
+}
+
+/// validates the rest.
+fn parse_macro_map(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
+    let value = match single_entry(raw) {
+        Some(value) => value,
+        None => serde_json::from_str(raw)
+            .map_err(|error| format!("value must be `slot=script` or JSON: {error}"))?,
+    };
+    let JsonValue::Object(map) = value else {
+        return Err("value must be a JSON object".to_owned());
+    };
+    for (id, entry) in &map {
+        if !caps.buttons.iter().any(|slot| &slot.id == id) {
+            return Err(format!("`{id}` is not a declared macro slot"));
+        }
+        if !(entry.is_string() || entry.is_object()) {
+            return Err(format!("macro `{id}` must be script text or an object"));
+        }
+    }
+    Ok(Value::Other(JsonValue::Object(map)))
 }
 
 #[cfg(test)]
@@ -1641,7 +1921,7 @@ mod tests {
         let mut caps = caps_slider();
         caps.min = Some(80.0);
         caps.max = Some(20.0);
-        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)));
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)), &BTreeMap::new());
         assert!(
             matches!(&blocks[0], BlockVm::Readout { label, value } if label == "Brightness" && value == "50"),
             "inverted range must degrade to readout, got {:?}",
@@ -1656,7 +1936,7 @@ mod tests {
 
         caps.min = Some(f64::NAN);
         caps.max = Some(100.0);
-        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)));
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)), &BTreeMap::new());
         assert!(matches!(blocks[0], BlockVm::Readout { .. }));
         assert!(parse_setting_value(&caps, "50", None).is_err());
     }
@@ -1664,7 +1944,7 @@ mod tests {
     #[test]
     fn toggle_accepts_a_numeric_one_from_older_modules() {
         let caps = SettingCaps::new(SettingKind::Toggle, "Sync");
-        let blocks = block_vms(&caps, 0, Some(&Value::Int(1)));
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(1)), &BTreeMap::new());
         assert!(matches!(blocks[0], BlockVm::Toggle { on: true, .. }));
     }
 
@@ -1677,6 +1957,7 @@ mod tests {
             &caps,
             0,
             Some(&Value::Other(serde_json::json!({"left": "left-click"}))),
+            &BTreeMap::new(),
         );
         assert!(matches!(&blocks[0], BlockVm::Readout { value, .. } if value == "left-click"));
     }
@@ -1684,7 +1965,7 @@ mod tests {
     #[test]
     fn chart_without_samples_is_an_honest_readout() {
         let caps = SettingCaps::new(SettingKind::Chart, "History");
-        let blocks = block_vms(&caps, 0, None);
+        let blocks = block_vms(&caps, 0, None, &BTreeMap::new());
         assert!(matches!(&blocks[0], BlockVm::Readout { value, .. } if value == "no samples"));
     }
 

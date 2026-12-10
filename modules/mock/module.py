@@ -128,6 +128,19 @@ def keyboard():
     return device
 
 
+DRIFT_STEP = {}
+
+
+def drift(device):
+    """Simulate the hardware changing on its own (a DPI button, a draining
+    battery). Only used when CHARLOTTE_MOCK_DRIFT=1, to test live refresh."""
+    step = DRIFT_STEP[device["id"]] = DRIFT_STEP.get(device["id"], 0) + 1
+    if "dpi" in device["state"]:
+        device["state"]["dpi"] = (800, 1600, 3200)[step % 3]
+    for sensor in device["sensors"]:
+        sensor["value"] = max(0, 87 - step)
+
+
 def mouse():
     state = {
         "light.zones": {"logo": "#00ff00", "wheel": "#ff0000"},
@@ -210,8 +223,230 @@ def mouse():
     return device
 
 
+
+# ---------------------------------------------------------------------------
+# Macro-capable fake mouse, only present when CHARLOTTE_MOCK_MACROS=1. It lets
+# the button picker and the macro editor be developed and shown without a real
+# device: values are validated like a module would, kept in memory and read
+# back with a rendered "script".
+# ---------------------------------------------------------------------------
+
+MACRO_SLOTS = ["1", "2", "3", "4"]
+MACRO_MODES = [
+    {"value": "once", "label": "Run once", "fields": ["hold_ms"]},
+    {"value": "repeat", "label": "Repeat N times", "fields": ["count", "interval_ms", "hold_ms"]},
+    {"value": "while_pressed", "label": "Repeat while held", "fields": ["interval_ms", "hold_ms"]},
+    {"value": "toggle", "label": "Toggle on / off", "fields": ["interval_ms", "hold_ms"]},
+    {"value": "hold_release", "label": "Hold until released", "fields": []},
+]
+MACRO_STEP_KINDS = [
+    {"value": "tap", "label": "Tap keys", "fields": ["keys", "hold_ms"]},
+    {"value": "down", "label": "Press key", "fields": ["keys"]},
+    {"value": "up", "label": "Release key", "fields": ["keys"]},
+    {"value": "click", "label": "Click mouse button", "fields": ["button"]},
+    {"value": "mouse_down", "label": "Press mouse button", "fields": ["button"]},
+    {"value": "mouse_up", "label": "Release mouse button", "fields": ["button"]},
+    {"value": "delay", "label": "Wait", "fields": ["ms"]},
+]
+MACRO_KEYS = (
+    [chr(c) for c in range(ord("a"), ord("z") + 1)]
+    + [str(n) for n in range(10)]
+    + [f"f{n}" for n in range(1, 25)]
+    + ["enter", "esc", "backspace", "tab", "space", "left", "right", "up", "down",
+       "home", "end", "pageup", "pagedown", "insert", "delete", "comma", "period",
+       "slash", "semicolon", "quote", "grave", "lbracket", "rbracket", "minus", "equals",
+       "ctrl", "shift", "alt", "super", "rctrl", "rshift", "ralt", "rsuper"]
+)
+MACRO_ACTIONS = [
+    ("mouse:left", "Left click"), ("mouse:right", "Right click"),
+    ("mouse:middle", "Middle click"), ("mouse:back", "Back"), ("mouse:forward", "Forward"),
+    ("special:next_dpi", "DPI up"), ("special:prev_dpi", "DPI down"),
+    ("special:cycle_profile", "Profile cycle"), ("special:tilt_left", "Wheel tilt left"),
+    ("special:tilt_right", "Wheel tilt right"), ("disabled", "Disabled"),
+    ("key:ctrl+c", "Key: Copy (Ctrl+C)"), ("key:ctrl+v", "Key: Paste (Ctrl+V)"),
+]
+MACRO_BUTTONS = [
+    ("b1", "Left click", "mouse:left"), ("b2", "Right click", "mouse:right"),
+    ("b3", "Middle click (wheel press)", "mouse:middle"), ("b4", "Back (thumb)", "mouse:back"),
+    ("b5", "Forward (thumb)", "mouse:forward"), ("b6", "DPI shift", "special:next_dpi"),
+    ("b7", "Wheel tilt right", "special:tilt_right"), ("b8", "Wheel tilt left", "special:tilt_left"),
+]
+
+
+def macro_ms(value, what, low=1):
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= 65535:
+        raise Reject("rejected", f"{what} must be a whole number from {low} to 65535")
+    return value
+
+
+def macro_keys(raw, single, where):
+    if not isinstance(raw, str) or not raw.strip():
+        raise Reject("rejected", f"{where}: needs keys")
+    names = [part.strip().lower() for part in raw.split("+")]
+    for name in names:
+        if name not in MACRO_KEYS:
+            raise Reject("rejected", f"{where}: unknown key {name!r}")
+    if single and len(names) != 1:
+        raise Reject("rejected", f"{where}: this step takes exactly one key")
+    return "+".join(names)
+
+
+def macro_script(value, slot):
+    """Validate a structured macro and render it as text, like a real module."""
+    if isinstance(value, str):
+        return {"mode": "once", "steps": [{"type": "tap", "keys": part.strip()}
+                                          for part in value.split(";") if part.strip()],
+                "script": value}
+    if not isinstance(value, dict):
+        raise Reject("rejected", f"macro {slot}: must be script text or an object")
+    mode = value.get("mode", "once")
+    fields = {m["value"]: m["fields"] for m in MACRO_MODES}
+    if mode not in fields:
+        raise Reject("rejected", f"macro {slot}: unknown mode {mode!r}")
+    name = value.get("name", "")
+    if not isinstance(name, str) or len(name) > 32:
+        raise Reject("rejected", f"macro {slot}: name must be text up to 32 characters")
+    steps = value.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise Reject("rejected", f"macro {slot}: add at least one step")
+    out_steps, parts = [], []
+    for index, step in enumerate(steps, 1):
+        where = f"macro {slot} step {index}"
+        kind = step.get("type") if isinstance(step, dict) else None
+        if kind == "delay":
+            ms = macro_ms(step.get("ms"), f"{where}: wait")
+            out_steps.append({"type": "delay", "ms": ms})
+            parts.append(f"delay {ms}")
+        elif kind in ("click", "mouse_down", "mouse_up"):
+            button = step.get("button")
+            if button not in ("left", "right", "middle", "back", "forward"):
+                raise Reject("rejected", f"{where}: unknown mouse button {button!r}")
+            out_steps.append({"type": kind, "button": button})
+            parts.append(f"{kind}:{button}")
+        elif kind in ("tap", "down", "up"):
+            keys = macro_keys(step.get("keys"), kind != "tap", where)
+            clean = {"type": kind, "keys": keys}
+            if kind == "tap" and step.get("hold_ms"):
+                clean["hold_ms"] = macro_ms(step["hold_ms"], f"{where}: hold")
+            out_steps.append(clean)
+            parts.append(keys if kind == "tap" else f"{kind}:{keys}")
+        else:
+            raise Reject("rejected", f"{where}: unknown step type {kind!r}")
+    clean = {"mode": mode, "steps": out_steps}
+    if name:
+        clean["name"] = name
+    head = ""
+    if "count" in fields[mode]:
+        count = value.get("count")
+        if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 1000:
+            raise Reject("rejected", f"macro {slot}: count must be a whole number from 1 to 1000")
+        clean["count"] = count
+        head += f"repeat {count}"
+    for field, word in (("interval_ms", "interval"), ("hold_ms", "hold")):
+        if field in fields[mode] and value.get(field):
+            clean[field] = macro_ms(value[field], f"macro {slot}: {word}")
+            head += f" {word} {clean[field]}ms"
+    body = "; ".join(parts)
+    if mode == "once":
+        script = body
+    elif mode == "repeat":
+        script = f"{head} {{ {body} }}"
+    elif mode == "hold_release":
+        script = f"hold {out_steps[0]['keys']} until release"
+    else:
+        script = f"{'while pressed' if mode == 'while_pressed' else 'toggle'}{head} {{ {body} }}"
+    clean["script"] = script
+    return clean
+
+
+def macro_mouse():
+    state = {
+        "dpi": 1600,
+        "buttons.actions": {bid: default for bid, _, default in MACRO_BUTTONS},
+        "macros": {slot: {"mode": "once", "steps": [], "script": ""} for slot in MACRO_SLOTS},
+    }
+    actions = [{"value": v, "label": l} for v, l in MACRO_ACTIONS]
+    for slot in MACRO_SLOTS:
+        actions.append({"value": f"macro:{slot}", "label": f"Macro {slot}",
+                        "label_from": {"setting": "macros", "id": slot, "field": "name"}})
+    return {
+        "id": "macro-mouse",
+        "vendor": "Charlotte",
+        "model": "Mock Macro Mouse",
+        "pid": 0x1003,
+        "unit_id": "MOCK-MM-0003",
+        "transport": "usb",
+        "class": "mouse",
+        "panels": [
+            {"id": "performance", "label": "Performance", "order": 0, "settings": ["dpi"]},
+            {"id": "buttons", "label": "Buttons", "order": 1,
+             "settings": ["buttons.actions", "macros"]},
+        ],
+        "settings": {
+            "dpi": {"kind": "slider", "label": "DPI", "min": 100, "max": 25600,
+                    "step": 50, "unit": "dpi", "default": 1600},
+            "buttons.actions": {
+                "kind": "buttons",
+                "label": "Button assignments",
+                "buttons": [{"id": bid, "label": label} for bid, label, _ in MACRO_BUTTONS],
+                "options": actions,
+                "keys": MACRO_KEYS,
+                "custom_hint": "key:ctrl+shift+a, mouse:left, macro:1, disabled",
+            },
+            "macros": {
+                "kind": "macro_editor",
+                "label": "Macros",
+                "buttons": [{"id": slot, "label": f"Macro {slot}"} for slot in MACRO_SLOTS],
+                "modes": MACRO_MODES,
+                "step_kinds": MACRO_STEP_KINDS,
+                "keys": MACRO_KEYS,
+                "mouse_buttons": ["left", "right", "middle", "back", "forward"],
+                "limits": {"min_ms": 1, "max_ms": 65535, "max_count": 1000, "max_name": 32,
+                           "default_hold_ms": 20, "device_overhead_ms": 3},
+            },
+        },
+        "state": state,
+        "sensors": [],
+    }
+
+
+def validate_macro_mouse(device, key, value):
+    if key == "dpi":
+        number_value = number(value)
+        if number_value is None:
+            raise Reject("rejected", "dpi must be a number")
+        return clamp(int(round(number_value / 50.0) * 50), 100, 25600)
+    if key == "buttons.actions":
+        if not isinstance(value, dict) or not value:
+            raise Reject("rejected", "buttons value must be a non-empty object")
+        allowed = {v for v, _ in MACRO_ACTIONS} | {f"macro:{s}" for s in MACRO_SLOTS}
+        merged = dict(device["state"]["buttons.actions"])
+        for button_id, action in value.items():
+            if button_id not in merged:
+                raise Reject("rejected", f"unknown button {button_id!r}")
+            if not isinstance(action, str) or not (action in allowed or action.startswith("key:")):
+                raise Reject("rejected", f"unknown action {action!r} for {button_id}")
+            merged[button_id] = action
+        if "mouse:left" not in merged.values():
+            raise Reject("rejected", "refusing to leave the mouse without a left-click button")
+        return merged
+    if key == "macros":
+        if not isinstance(value, dict) or not value:
+            raise Reject("rejected", "macros value must be a non-empty object")
+        merged = copy.deepcopy(device["state"]["macros"])
+        for slot, entry in value.items():
+            if slot not in merged:
+                raise Reject("rejected", f"unknown macro slot {slot!r}")
+            merged[slot] = macro_script(entry, slot)
+        return merged
+    raise Reject("unsupported", f"setting {key!r} is read-only")
+
+
 DEVICES = {"keyboard": keyboard(), "mouse": mouse()}
+if os.environ.get("CHARLOTTE_MOCK_MACROS") == "1":
+    DEVICES["macro-mouse"] = macro_mouse()
 PENDING_EVENTS = {
+    "macro-mouse": [],
     "keyboard": [
         {
             "device": "keyboard",
@@ -235,6 +470,8 @@ def validate(device_id, key, value):
     device = DEVICES[device_id]
     if key not in device["settings"]:
         raise Reject("unsupported", f"unknown setting {key!r} on {device_id}")
+    if device_id == "macro-mouse":
+        return validate_macro_mouse(device, key, value)
 
     if key == "light.brightness":
         number_value = number(value)
@@ -292,7 +529,9 @@ def validate(device_id, key, value):
                 raise Reject("rejected", f"unknown button {button_id!r}")
             if not isinstance(action, str) or not action:
                 raise Reject("rejected", f"bad action for {button_id!r}")
-        return copy.deepcopy(value)
+        merged = copy.deepcopy(device["state"].get("buttons.map", {}))
+        merged.update(value)
+        return merged
 
     raise Reject("unsupported", f"setting {key!r} is read-only")
 
@@ -341,6 +580,8 @@ def handle(message):
             device = find_device(message.get("id"))
         except Reject as rejected:
             return fail(rejected.code, rejected.message)
+        if os.environ.get("CHARLOTTE_MOCK_DRIFT") == "1":
+            drift(device)
         return {
             "state": copy.deepcopy(device["state"]),
             "sensors": copy.deepcopy(device["sensors"]),

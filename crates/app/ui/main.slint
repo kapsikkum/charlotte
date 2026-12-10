@@ -5,6 +5,8 @@
 // release, chips/toggles/colours immediately. Nothing is staged locally.
 
 import { ScrollView, LineEdit } from "std-widgets.slint";
+import { ActionPicker, MacroEditor, Editors, MacroEd, PickerState, UiChoice, UiStep } from "editors.slint";
+export { Editors, MacroEd, PickerState, UiChoice, UiStep }
 
 export global Palette {
     in-out property <color> bg: #16181C;
@@ -21,6 +23,13 @@ export global Palette {
     in-out property <color> accent-hi: #F6D27A;
     in-out property <color> danger: #E5484D;
     in-out property <color> ok: #7FB069;
+}
+
+// True while the user is mid-gesture in a setting (dragging a slider or typing
+// in a field); the host pauses live refresh then so it never fights the user.
+export global Activity {
+    in-out property <bool> dragging;
+    in-out property <bool> typing;
 }
 
 export struct UiStageDevice {
@@ -102,6 +111,8 @@ export struct UiBlock {
     rows: [UiCellRow],
     zones: [UiZone],
     buttons: [UiButton],
+    // Entry id inside the setting's map (text/pick/macro blocks).
+    key: string,
 }
 
 export struct UiModule {
@@ -867,6 +878,154 @@ component ActionRow inherits Rectangle {
     }
 }
 
+component TextEntryRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> divider: true;
+    callback submitted(string);
+    // What the field held when it got focus; Escape puts it back.
+    private property <string> before: "";
+    private property <bool> editing: input.has-focus;
+    changed editing => { Activity.typing = root.editing; }
+    height: 42px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        padding-top: 1px;
+        spacing: 16px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            width: 96px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 28px;
+                background: Palette.bg;
+                border-width: 1px;
+                border-color: input.has-focus ? Palette.accent : Palette.line;
+                border-radius: 5px;
+                input := TextInput {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: root.value;
+                    color: Palette.text;
+                    font-size: 12px;
+                    single-line: true;
+                    vertical-alignment: center;
+                    // Enter, Tab or clicking away applies a changed value.
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.before = self.text;
+                        } else if (self.text != root.before) {
+                            root.before = self.text;
+                            root.submitted(self.text);
+                        }
+                    }
+                    accepted => {
+                        if (self.text != root.before) {
+                            root.before = self.text;
+                            root.submitted(self.text);
+                        }
+                    }
+                    key-pressed(event) => {
+                        if (event.text == Key.Escape) {
+                            self.text = root.before;
+                            self.clear-focus();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PickerRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> divider: true;
+    callback clicked;
+    height: 42px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        padding-top: 1px;
+        spacing: 16px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            width: 190px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 28px;
+                background: ta.has-hover ? Palette.bg3 : Palette.bg;
+                border-width: 1px;
+                border-color: ta.has-hover ? #46505C : Palette.line;
+                border-radius: 5px;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.value;
+                        color: Palette.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text { text: "Change"; color: Palette.dim; font-size: 11px; vertical-alignment: center; }
+                }
+                ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+            }
+        }
+    }
+}
+
+component MacroRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> divider: true;
+    callback clicked;
+    height: 46px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        padding-top: 1px;
+        spacing: 16px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            width: 190px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.value;
+            color: Palette.text;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { label: "Edit"; clicked => { root.clicked(); } }
+        }
+    }
+}
+
+
 component BlockView inherits Rectangle {
     in property <UiBlock> block;
     in property <bool> first;
@@ -925,6 +1084,24 @@ component BlockView inherits Rectangle {
             buttons: block.buttons;
             first: root.first;
             commit(id, action) => { root.button(block.setting, id, action); }
+        }
+        if block.kind == 9 : TextEntryRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            submitted(text) => { root.commit(block.setting, block.key + "=" + text); }
+        }
+        if block.kind == 10 : PickerRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            clicked => { Editors.open(block.setting, block.key); }
+        }
+        if block.kind == 11 : MacroRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            clicked => { Editors.open(block.setting, block.key); }
         }
     }
 }
@@ -1754,6 +1931,19 @@ component AboutView inherits Rectangle {
             }
         }
     }
+    if MacroEd.open : MacroEditor {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+    if PickerState.open : ActionPicker {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
 }
 
 // ---------------------------------------------------------------------------

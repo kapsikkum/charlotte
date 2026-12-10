@@ -8,7 +8,9 @@
 slint::include_modules!();
 
 mod conflict;
+mod editor;
 mod export;
+mod macros;
 mod model;
 mod state;
 mod ui;
@@ -183,6 +185,31 @@ fn describe_block(device: &model::DeviceVm, block: &BlockVm) -> String {
         BlockVm::Action { label, setting } => {
             format!("{} action {label}", key(*setting))
         }
+        BlockVm::Text {
+            label,
+            value,
+            key: entry,
+            setting,
+        } => format!("{} text {label} [{entry}] = {value}", key(*setting)),
+        BlockVm::ActionPick {
+            label,
+            key: entry,
+            current_label,
+            choices,
+            setting,
+            ..
+        } => format!(
+            "{} action {label} [{entry}] = {current_label} ({} choices)",
+            key(*setting),
+            choices.len()
+        ),
+        BlockVm::MacroSlot {
+            label,
+            key: entry,
+            summary,
+            setting,
+            ..
+        } => format!("{} macro {label} [{entry}] = {summary}", key(*setting)),
         BlockVm::Readout { label, value } => format!("{label} = {value}"),
         BlockVm::Buttons { buttons, .. } => format!(
             "buttons = {}",
@@ -322,6 +349,7 @@ fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
         open: RefCell::new(None),
     });
 
+    editor::install(&app, &bridge);
     app.set_view(model::VIEW_DEVICES);
     app.set_device_index(-1);
     app.set_loading(true);

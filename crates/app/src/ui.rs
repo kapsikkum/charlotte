@@ -16,6 +16,9 @@ const BLOCK_TOGGLE: i32 = 5;
 const BLOCK_COLOR: i32 = 6;
 const BLOCK_ACTION: i32 = 7;
 const BLOCK_BUTTONS: i32 = 8;
+const BLOCK_TEXT: i32 = 9;
+const BLOCK_PICK: i32 = 10;
+const BLOCK_MACRO: i32 = 11;
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
     slint::ModelRc::new(slint::VecModel::from(items))
@@ -149,6 +152,7 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
         rows: Default::default(),
         zones: Default::default(),
         buttons: Default::default(),
+        key: "".into(),
     };
     match block {
         BlockVm::Chips {
@@ -271,6 +275,44 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
                 })
                 .collect();
             out.buttons = model(buttons);
+        }
+        BlockVm::Text {
+            label,
+            value,
+            key,
+            setting,
+        } => {
+            out.kind = BLOCK_TEXT;
+            out.label = label.clone().into();
+            out.value = value.clone().into();
+            out.key = key.clone().into();
+            out.setting = *setting as i32;
+        }
+        BlockVm::ActionPick {
+            label,
+            key,
+            current_label,
+            setting,
+            ..
+        } => {
+            out.kind = BLOCK_PICK;
+            out.label = label.clone().into();
+            out.value = current_label.clone().into();
+            out.key = key.clone().into();
+            out.setting = *setting as i32;
+        }
+        BlockVm::MacroSlot {
+            label,
+            key,
+            summary,
+            setting,
+            ..
+        } => {
+            out.kind = BLOCK_MACRO;
+            out.label = label.clone().into();
+            out.value = summary.clone().into();
+            out.key = key.clone().into();
+            out.setting = *setting as i32;
         }
         BlockVm::Readout { label, value } => {
             out.kind = BLOCK_READOUT;

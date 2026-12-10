@@ -12,6 +12,7 @@ pub mod firmware;
 pub mod legacy_led;
 pub mod lighting;
 pub mod name;
+pub mod onboard;
 pub mod report_rate;
 
 /// `DEVICE_FW_VERSION`.
@@ -30,3 +31,5 @@ pub const FEATURE_CONTROLS: u16 = 0x1b04;
 pub const FEATURE_DPI: u16 = 0x2201;
 /// `COLOR_LED_EFFECTS`.
 pub const FEATURE_LED_EFFECTS: u16 = 0x8070;
+/// Onboard profiles, button bindings and macros.
+pub const FEATURE_ONBOARD: u16 = 0x8100;
