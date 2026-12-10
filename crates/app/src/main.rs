@@ -12,15 +12,17 @@ mod export;
 mod model;
 mod state;
 mod ui;
+mod worker;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use charlotte_core::Discovery;
 use slint::ComponentHandle;
 
 use crate::model::BlockVm;
-use crate::state::State;
+use crate::state::{State, View};
 
 /// What the merged command line asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +130,9 @@ fn dump_vm(discovery: &Discovery) {
     if state.bundle.is_empty() {
         println!("empty: {}", state.empty_hint());
     }
+    if let Some(warning) = state.access_warning() {
+        println!("access: {warning}");
+    }
     if let Some(error) = &state.config_error {
         println!("config error: {error}");
     }
@@ -179,270 +184,357 @@ fn describe_block(device: &model::DeviceVm, block: &BlockVm) -> String {
             format!("{} action {label}", key(*setting))
         }
         BlockVm::Readout { label, value } => format!("{label} = {value}"),
-    }
-}
-
-/// Payload for one zone edit: `{"<zone>":{"effect":…,"color":…}}`.
-fn zone_value(zone_id: &str, mode: i32, hex: &str) -> String {
-    let effect = match mode {
-        0 => "off",
-        1 => "fixed",
-        2 => "breathing",
-        _ => "cycle",
-    };
-    let mut params = serde_json::Map::new();
-    params.insert("effect".to_owned(), serde_json::Value::from(effect));
-    if matches!(effect, "fixed" | "breathing") {
-        let color = if hex.is_empty() { "#ffffff" } else { hex };
-        params.insert("color".to_owned(), serde_json::Value::from(color));
-    }
-    if effect == "breathing" {
-        params.insert("period".to_owned(), serde_json::Value::from(2000));
-    }
-    let mut zones = serde_json::Map::new();
-    zones.insert(zone_id.to_owned(), serde_json::Value::Object(params));
-    serde_json::Value::Object(zones).to_string()
-}
-
-/// Apply one raw value, refresh the view and surface the result. Shared by the
-/// generic setting callback and the zone editor.
-fn commit_value(
-    ui: &AppWindow,
-    state: &Rc<RefCell<State>>,
-    device_index: i32,
-    setting_index: i32,
-    value: &str,
-) {
-    let mut state = state.borrow_mut();
-    let result = state.apply(device_index as usize, setting_index as usize, value);
-    let device = state.bundle.device(device_index as usize).cloned();
-    let read_error = state.record_error(device_index as usize);
-    ui::apply_bundle(ui, &state);
-    match result {
-        Ok(note) => ui::apply_device(
-            ui,
-            device.as_ref(),
-            read_error.as_deref(),
-            Some(note.as_str()),
+        BlockVm::Buttons { buttons, .. } => format!(
+            "buttons = {}",
+            buttons
+                .iter()
+                .map(|button| format!("{} {}", button.label, button.action))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
-        Err(error) => ui::apply_device(ui, device.as_ref(), Some(error.as_str()), None),
+    }
+}
+
+/// UI-side handle to the worker. Holds the latest render snapshot so
+/// callbacks can look up a device without touching module processes.
+struct Bridge {
+    commands: std::sync::mpsc::Sender<worker::Command>,
+    view: RefCell<View>,
+    pending: Cell<usize>,
+    /// Worker channel already reported dead; report once only.
+    dead: Cell<bool>,
+    /// Module id and device id of the open device page, if any.
+    open: RefCell<Option<(String, String)>>,
+}
+
+impl Bridge {
+    /// Resolve (device, setting) indices to device identity + setting key
+    /// against the current view, at click time.
+    fn identity(&self, device: i32, setting: i32) -> Option<(String, String, String)> {
+        let view = self.view.borrow();
+        let vm = view.bundle.device(device as usize)?;
+        let setting = vm.settings.get(setting as usize)?;
+        Some((vm.module.clone(), vm.id.clone(), setting.key.clone()))
+    }
+
+    fn send(&self, ui: &AppWindow, command: worker::Command) {
+        match self.commands.send(command) {
+            Ok(()) => {
+                self.pending.set(self.pending.get() + 1);
+                ui.set_busy(true);
+            }
+            Err(_) => {
+                eprintln!("charlotte: worker stopped; command not sent");
+                self.dead.set(true);
+                self.pending.set(0);
+                ui.set_busy(false);
+                ui.set_loading(false);
+                ui.set_settings_status("Worker stopped; changes were not applied.".into());
+                ui.set_settings_status_error(true);
+            }
+        }
+    }
+}
+
+/// Merge one worker update into the window. Runs on the UI thread.
+fn apply_update(ui: &AppWindow, bridge: &Bridge, update: worker::Update) {
+    let view = update.view;
+    // Skip re-pushing identical models: resetting them drops in-progress
+    // typing/dragging. Bundle plus the non-bundle fields apply_bundle
+    // renders (blocked/scan, path errors/search paths) must all match.
+    let unchanged = {
+        let current = bridge.view.borrow();
+        current.bundle == view.bundle
+            && current.blocked == view.blocked
+            && current.scan_error == view.scan_error
+            && current.path_errors == view.path_errors
+            && current.search_paths == view.search_paths
+    };
+    {
+        let mut current = bridge.view.borrow_mut();
+        *current = view.clone();
+    }
+    ui.set_loading(false);
+    if !unchanged {
+        ui::apply_bundle(ui, &view);
+    }
+    ui::apply_settings(ui, &view);
+    ui::apply_about(ui, &view);
+    if let Some(error) = &view.config_error {
+        ui.set_settings_status(format!("Config: {error}").into());
+        ui.set_settings_status_error(true);
+    }
+
+    if ui.get_view() == model::VIEW_DEVICE {
+        let open = bridge.open.borrow().clone();
+        let index = open.and_then(|(module, id)| {
+            view.bundle
+                .devices
+                .iter()
+                .position(|device| device.module == module && device.id == id)
+        });
+        match index {
+            Some(index) => {
+                ui.set_device_index(index as i32);
+                let device = view.bundle.device(index).cloned();
+                let read_error = view
+                    .read_errors
+                    .get(index)
+                    .and_then(|error| error.as_deref());
+                let for_device =
+                    device.as_ref().is_some_and(|device| {
+                        update.notice.device.as_ref().is_some_and(|(module, id)| {
+                            device.module == *module && device.id == *id
+                        })
+                    });
+                let note = for_device
+                    .then_some(update.notice.note.as_deref())
+                    .flatten();
+                let error = for_device
+                    .then_some(update.notice.error.as_deref())
+                    .flatten()
+                    .or(read_error);
+                ui::apply_device(ui, device.as_ref(), error, note);
+            }
+            None => {
+                ui::apply_device(ui, None, None, None);
+                ui.set_view(model::VIEW_DEVICES);
+                ui.set_device_index(-1);
+                bridge.open.borrow_mut().take();
+            }
+        }
+    }
+
+    if let Some((message, is_error)) = update.notice.settings {
+        ui.set_settings_status(message.into());
+        ui.set_settings_status_error(is_error);
     }
 }
 
 fn run_ui(discovery: &Discovery) -> Result<(), slint::PlatformError> {
-    let state = Rc::new(RefCell::new(State::load(discovery)));
     let app = AppWindow::new()?;
+    let (commands, updates) = worker::spawn(discovery.clone());
+    let bridge = Rc::new(Bridge {
+        commands,
+        view: RefCell::new(View::default()),
+        pending: Cell::new(0),
+        dead: Cell::new(false),
+        open: RefCell::new(None),
+    });
 
-    {
-        let state = state.borrow();
-        ui::install(&app, &state);
-        if let Some(error) = &state.config_error {
-            app.set_settings_status(format!("Config: {error}").into());
-            app.set_settings_status_error(true);
-        }
-        ui::apply_device(
-            &app,
-            state.bundle.device(0),
-            state.record_error(0).as_deref(),
-            None,
-        );
-    }
     app.set_view(model::VIEW_DEVICES);
     app.set_device_index(-1);
+    app.set_loading(true);
+    app.set_busy(false);
+    {
+        let initial = bridge.view.borrow();
+        ui::install(&app, &initial);
+    }
 
     {
         let weak = app.as_weak();
+        let bridge = Rc::clone(&bridge);
         app.on_nav(move |index| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_view(index);
                 ui.set_device_index(-1);
+                bridge.open.borrow_mut().take();
             }
         });
     }
 
     {
         let weak = app.as_weak();
-        let state = Rc::clone(&state);
+        let bridge = Rc::clone(&bridge);
         app.on_open_device(move |index| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let state = state.borrow();
-            let device = state.bundle.device(index as usize).cloned();
-            let Some(device) = device else {
-                return;
+            let (device, error) = {
+                let view = bridge.view.borrow();
+                let Some(device) = view.bundle.device(index as usize).cloned() else {
+                    return;
+                };
+                let error = view.read_errors.get(index as usize).cloned().flatten();
+                (device, error)
             };
-            let error = state.record_error(index as usize);
             ui::apply_device(&ui, Some(&device), error.as_deref(), None);
-            ui.set_device_index(index);
             ui.set_view(model::VIEW_DEVICE);
+            *bridge.open.borrow_mut() = Some((device.module.clone(), device.id.clone()));
         });
     }
 
     {
         let weak = app.as_weak();
+        let bridge = Rc::clone(&bridge);
         app.on_back(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_view(model::VIEW_DEVICES);
                 ui.set_device_index(-1);
             }
+            bridge.open.borrow_mut().take();
         });
     }
 
     {
         let weak = app.as_weak();
-        let state = Rc::clone(&state);
-        app.on_apply_setting(move |device_index, setting_index, value| {
+        let bridge = Rc::clone(&bridge);
+        app.on_apply_setting(move |device, setting, raw| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            commit_value(&ui, &state, device_index, setting_index, value.as_str());
+            let Some((module, device_id, setting_key)) = bridge.identity(device, setting) else {
+                return;
+            };
+            bridge.send(
+                &ui,
+                worker::Command::Apply {
+                    module,
+                    device_id,
+                    setting_key,
+                    raw: raw.to_string(),
+                },
+            );
         });
     }
 
     {
         let weak = app.as_weak();
-        let state = Rc::clone(&state);
-        app.on_apply_zone(move |device_index, setting_index, zone_id, mode, hex| {
+        let bridge = Rc::clone(&bridge);
+        app.on_apply_zone(move |device, setting, zone, mode, hex| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let effect = match mode {
-                0 => "off",
-                1 => "fixed",
-                2 => "breathing",
-                _ => "cycle",
+            let Some((module, device_id, setting_key)) = bridge.identity(device, setting) else {
+                return;
             };
-            let mut params = serde_json::Map::new();
-            params.insert("effect".to_owned(), serde_json::Value::from(effect));
-            if matches!(effect, "fixed" | "breathing") {
-                let color = if hex.is_empty() {
-                    "#ffffff"
-                } else {
-                    hex.as_str()
-                };
-                params.insert("color".to_owned(), serde_json::Value::from(color));
-            }
-            if effect == "breathing" {
-                params.insert("period".to_owned(), serde_json::Value::from(2000));
-            }
-            let mut zones = serde_json::Map::new();
-            zones.insert(zone_id.to_string(), serde_json::Value::Object(params));
-            let value = serde_json::Value::Object(zones).to_string();
-            commit_value(&ui, &state, device_index, setting_index, &value);
+            bridge.send(
+                &ui,
+                worker::Command::Zone {
+                    module,
+                    device_id,
+                    setting_key,
+                    zone: zone.to_string(),
+                    mode,
+                    hex: hex.to_string(),
+                },
+            );
         });
     }
 
     {
         let weak = app.as_weak();
-        let state = Rc::clone(&state);
-        app.on_grant_access(|| {
-            // polkit prompts once; the helper installs the udev rule as root.
-            std::thread::spawn(|| {
-                let _ = charlotte_core::run(["--install-udev".to_string()]);
-            });
+        let bridge = Rc::clone(&bridge);
+        app.on_apply_button(move |device, setting, id, action| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let Some((module, device_id, setting_key)) = bridge.identity(device, setting) else {
+                return;
+            };
+            bridge.send(
+                &ui,
+                worker::Command::Button {
+                    module,
+                    device_id,
+                    setting_key,
+                    id: id.to_string(),
+                    action: action.to_string(),
+                },
+            );
         });
+    }
 
+    {
+        let weak = app.as_weak();
+        let bridge = Rc::clone(&bridge);
+        app.on_grant_access(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            bridge.send(&ui, worker::Command::GrantAccess);
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let bridge = Rc::clone(&bridge);
         app.on_refresh(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let view = ui.get_view();
-            let mut state = state.borrow_mut();
-            state.reload();
-            ui::apply_bundle(&ui, &state);
-            if view == model::VIEW_DEVICE {
-                let index = ui.get_device_index();
-                let device = state.bundle.device(index as usize).cloned();
-                match device {
-                    Some(device) => {
-                        let error = state.record_error(index as usize);
-                        ui::apply_device(&ui, Some(&device), error.as_deref(), None);
-                    }
-                    None => {
-                        ui::apply_device(&ui, None, None, None);
-                        ui.set_view(model::VIEW_DEVICES);
-                        ui.set_device_index(-1);
-                    }
-                }
-            }
+            bridge.send(&ui, worker::Command::Refresh);
         });
     }
 
     {
         let weak = app.as_weak();
-        let state = Rc::clone(&state);
+        let bridge = Rc::clone(&bridge);
         app.on_export_settings(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let state = state.borrow();
-            match state.export() {
-                Ok(path) => {
-                    ui.set_settings_status(format!("Exported to {}", path.display()).into());
-                    ui.set_settings_status_error(false);
-                }
-                Err(error) => {
-                    ui.set_settings_status(format!("Export failed: {error}").into());
-                    ui.set_settings_status_error(true);
-                }
-            }
+            bridge.send(&ui, worker::Command::Export);
         });
     }
 
     {
         let weak = app.as_weak();
-        let state = Rc::clone(&state);
-        app.on_set_app_toggle(move |name, value| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            let mut state = state.borrow_mut();
-            match state.set_app_toggle(name.as_str(), value) {
-                Ok(()) => {
-                    ui.set_settings_status(
-                        format!("Saved to {}", state.config_path.display()).into(),
-                    );
-                    ui.set_settings_status_error(false);
-                }
-                Err(error) => {
-                    ui.set_settings_status(format!("Save failed: {error}").into());
-                    ui.set_settings_status_error(true);
-                }
-            }
-            ui::apply_settings(&ui, &state);
-        });
-    }
-
-    {
-        let weak = app.as_weak();
-        let state = Rc::clone(&state);
+        let bridge = Rc::clone(&bridge);
         app.on_reset_settings(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            let mut state = state.borrow_mut();
-            match state.reset_config() {
-                Ok(()) => {
-                    ui.set_settings_status(
-                        format!(
-                            "Reset to defaults and saved to {}",
-                            state.config_path.display()
-                        )
-                        .into(),
-                    );
-                    ui.set_settings_status_error(false);
-                }
-                Err(error) => {
-                    ui.set_settings_status(format!("Reset failed: {error}").into());
-                    ui.set_settings_status_error(true);
-                }
-            }
-            ui::apply_settings(&ui, &state);
+            bridge.send(&ui, worker::Command::ResetConfig);
         });
     }
 
-    app.run()
+    // Drain worker updates on the UI thread. Slint has no declarative timer,
+    // so a short repeating timer keeps the event loop responsive.
+    let timer = slint::Timer::default();
+    {
+        let weak = app.as_weak();
+        let bridge = Rc::clone(&bridge);
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(50),
+            move || {
+                loop {
+                    let update = match updates.try_recv() {
+                        Ok(update) => update,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            if !bridge.dead.get() {
+                                bridge.dead.set(true);
+                                bridge.pending.set(0);
+                                if let Some(ui) = weak.upgrade() {
+                                    ui.set_busy(false);
+                                    ui.set_loading(false);
+                                    ui.set_settings_status(
+                                        "Worker stopped; changes were not applied.".into(),
+                                    );
+                                    ui.set_settings_status_error(true);
+                                }
+                            }
+                            break;
+                        }
+                    };
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    if !update.initial {
+                        bridge.pending.set(bridge.pending.get().saturating_sub(1));
+                        ui.set_busy(bridge.pending.get() > 0);
+                    }
+                    apply_update(&ui, &bridge, update);
+                }
+            },
+        );
+    }
+
+    let result = app.run();
+    timer.stop();
+    result
 }
 
 #[cfg(test)]
@@ -456,30 +548,6 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
-    }
-
-    #[test]
-    fn zone_editor_builds_module_effect_payloads() {
-        assert_eq!(
-            zone_value("primary", 0, ""),
-            r#"{"primary":{"effect":"off"}}"#
-        );
-        assert_eq!(
-            zone_value("primary", 1, "#4c8dff"),
-            r##"{"primary":{"color":"#4c8dff","effect":"fixed"}}"##
-        );
-        assert_eq!(
-            zone_value("primary", 1, ""),
-            r##"{"primary":{"color":"#ffffff","effect":"fixed"}}"##
-        );
-        assert_eq!(
-            zone_value("primary", 2, "#7fb069"),
-            r##"{"primary":{"color":"#7fb069","effect":"breathing","period":2000}}"##
-        );
-        assert_eq!(
-            zone_value("logo", 3, "#ffffff"),
-            r#"{"logo":{"effect":"cycle"}}"#
-        );
     }
 
     #[test]

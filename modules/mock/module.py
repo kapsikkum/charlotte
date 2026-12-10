@@ -8,7 +8,9 @@ stdout; diagnostics, if any, belong on stderr.
 
 import copy
 import json
+import os
 import sys
+import time
 
 PROTOCOL_VERSION = 1
 MODULE_ABI = 1
@@ -254,11 +256,19 @@ def validate(device_id, key, value):
     if key == "light.zones":
         if not isinstance(value, dict):
             raise Reject("rejected", "zones value must be an object of zone id -> colour")
-        for zone_id, colour in value.items():
+        for zone_id, zone_value in value.items():
             if zone_id not in ZONE_IDS:
                 raise Reject("rejected", f"unknown zone {zone_id!r}")
-            if not is_color(colour):
-                raise Reject("rejected", f"bad colour for {zone_id!r}: {colour!r}")
+            if is_color(zone_value):
+                continue
+            if isinstance(zone_value, dict):
+                effect = zone_value.get("effect")
+                if effect not in ("off", "fixed", "breathing", "cycle"):
+                    raise Reject("rejected", f"bad effect for {zone_id!r}: {effect!r}")
+                if effect in ("fixed", "breathing") and not is_color(zone_value.get("color")):
+                    raise Reject("rejected", f"bad colour for {zone_id!r}: {zone_value.get('color')!r}")
+                continue
+            raise Reject("rejected", f"bad colour for {zone_id!r}: {zone_value!r}")
         return copy.deepcopy(value)
 
     if key == "dpi":
@@ -337,6 +347,13 @@ def handle(message):
         }
 
     if op == "apply":
+        delay = os.environ.get("CHARLOTTE_MOCK_DELAY_MS")
+        if delay:
+            try:
+                delay_ms = int(delay)
+            except ValueError:
+                delay_ms = 0
+            time.sleep(delay_ms / 1000)
         try:
             device = find_device(message.get("id"))
             key = message.get("key")
