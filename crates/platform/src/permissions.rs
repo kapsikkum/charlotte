@@ -25,7 +25,7 @@ pub struct HidAccess {
     pub product: u16,
     /// `HID_NAME` from the kernel uevent.
     pub name: String,
-    /// Whether the current process could open the node for reading.
+    /// Whether the current process could open the node for reading and writing.
     pub accessible: bool,
     /// Why the open failed, if it did.
     pub error: Option<String>,
@@ -115,7 +115,11 @@ pub fn scan_in(sys_dir: &Path, dev_dir: &Path) -> io::Result<Vec<HidAccess>> {
         };
 
         let node_path = dev_dir.join(&node_name);
-        let (accessible, error) = match std::fs::OpenOptions::new().read(true).open(&node_path) {
+        let (accessible, error) = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&node_path)
+        {
             Ok(_) => (true, None),
             Err(error) => (false, Some(error.to_string())),
         };
@@ -137,13 +141,13 @@ pub fn scan_in(sys_dir: &Path, dev_dir: &Path) -> io::Result<Vec<HidAccess>> {
 /// Build udev rules granting the seat user access to the given vendors.
 ///
 /// The caller installs the result as `60-charlotte.rules`. Vendor ids are
-/// written as given, typically four lowercase hex digits.
+/// written as four lowercase hex digits.
 #[must_use]
-pub fn udev_rule_snippet(vendor_ids: &[&str]) -> String {
+pub fn udev_rule_snippet(vendor_ids: &[u16]) -> String {
     let mut out = String::new();
     for vendor in vendor_ids {
         out.push_str(&format!(
-            "SUBSYSTEM==\"hidraw\", ATTRS{{idVendor}}==\"{vendor}\", TAG+=\"uaccess\"\n"
+            "SUBSYSTEM==\"hidraw\", ATTRS{{idVendor}}==\"{vendor:04x}\", TAG+=\"uaccess\"\n"
         ));
     }
     out
@@ -194,7 +198,7 @@ HID_UNIQ=
 
     #[test]
     fn udev_snippet_has_expected_lines() {
-        let snippet = udev_rule_snippet(&["046d", "1532"]);
+        let snippet = udev_rule_snippet(&[LOGITECH_VENDOR, RAZER_VENDOR]);
         assert_eq!(
             snippet,
             "SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"046d\", TAG+=\"uaccess\"\n\

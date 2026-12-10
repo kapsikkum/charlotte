@@ -60,6 +60,9 @@ fn parse_args(args: &[String]) -> Result<ProbeArgs, String> {
             "--path" => {
                 index += 1;
                 let value = args.get(index).ok_or("--path needs a value")?;
+                if value.is_empty() {
+                    return Err("--path needs a value".to_owned());
+                }
                 parsed.path = Some(value.clone());
             }
             "--feature" => {
@@ -68,7 +71,11 @@ fn parse_args(args: &[String]) -> Result<ProbeArgs, String> {
                 parsed.feature = Some(parse_feature_id(value)?);
             }
             _ if arg.starts_with("--path=") => {
-                parsed.path = Some(arg["--path=".len()..].to_owned());
+                let value = &arg["--path=".len()..];
+                if value.is_empty() {
+                    return Err("--path needs a value".to_owned());
+                }
+                parsed.path = Some(value.to_owned());
             }
             _ if arg.starts_with("--feature=") => {
                 parsed.feature = Some(parse_feature_id(&arg["--feature=".len()..])?);
@@ -225,7 +232,12 @@ fn probe_path(path: &str, feature: Option<u16>, as_json: bool) -> i32 {
         }
     }
 
-    if link.replies > 0 { 0 } else { 2 }
+    let feature_not_candidate = feature.is_some_and(|id| feature_outcome(&rows, id).is_none());
+    if link.replies > 0 && !feature_not_candidate {
+        0
+    } else {
+        2
+    }
 }
 
 fn print_walk_json(

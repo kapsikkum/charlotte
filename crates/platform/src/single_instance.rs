@@ -9,7 +9,10 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 
 /// Information about the process that currently holds a lock file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +98,7 @@ impl Guard {
                             return Err(LockError::AlreadyRunning(holder));
                         }
                         _ => {
-                            // Stale, unreadable or partially written: remove and retry.
-                            fs::remove_file(&path)?;
+                            remove_stale_lock(&path)?;
                         }
                     }
                 }
@@ -138,9 +140,13 @@ impl Drop for Guard {
     fn drop(&mut self) {
         // Only delete the file if it still names us. Someone else may have
         // replaced it after a stale takeover.
-        let owns_file = Self::try_holder(&self.path).is_some_and(|holder| holder.pid == self.pid);
+        let Some(snapshot) = lock_snapshot(&self.path) else {
+            return;
+        };
+        let owns_file = parse_holder(&snapshot.content)
+            .is_some_and(|holder| holder.pid == self.pid && holder.started_at == self.started_at);
         if owns_file {
-            let _ = fs::remove_file(&self.path);
+            let _ = remove_if_unchanged(&self.path, &snapshot);
         }
     }
 }
@@ -149,6 +155,90 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs())
+}
+
+/// Content (and on Unix, inode + mtime) of a lock file at one instant.
+struct LockSnapshot {
+    content: String,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    mtime: SystemTime,
+}
+
+fn lock_snapshot(path: &Path) -> Option<LockSnapshot> {
+    let content = fs::read_to_string(path).ok()?;
+    #[cfg(unix)]
+    {
+        let metadata = fs::metadata(path).ok()?;
+        let mtime = metadata.modified().ok()?;
+        Some(LockSnapshot {
+            content,
+            inode: metadata.ino(),
+            mtime,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(LockSnapshot { content })
+    }
+}
+
+fn snapshots_equal(left: &LockSnapshot, right: &LockSnapshot) -> bool {
+    if left.content != right.content {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        if left.inode != right.inode || left.mtime != right.mtime {
+            return false;
+        }
+    }
+    true
+}
+
+/// Remove `path` only if it is still exactly what `expected` captured.
+/// A missing file is success: the caller proceeds to retry creation.
+fn remove_if_unchanged(path: &Path, expected: &LockSnapshot) -> io::Result<()> {
+    match lock_snapshot(path) {
+        None => Ok(()),
+        Some(current) if snapshots_equal(&current, expected) => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        },
+        Some(_) => Ok(()),
+    }
+}
+
+/// Handle an existing lock file that did not yield a live holder: give a
+/// partial write a few chances to settle, fail if a live holder emerges,
+/// otherwise unlink only the exact file that was read.
+fn remove_stale_lock(path: &Path) -> Result<(), LockError> {
+    let mut snapshot = lock_snapshot(path);
+    for _ in 0..3 {
+        let Some(current) = snapshot.as_ref() else {
+            return Ok(());
+        };
+        match parse_holder(&current.content) {
+            Some(holder) if holder.alive => return Err(LockError::AlreadyRunning(holder)),
+            Some(_) => break,
+            None => {
+                std::thread::sleep(Duration::from_millis(10));
+                snapshot = lock_snapshot(path);
+            }
+        }
+    }
+    if let Some(current) = snapshot.as_ref()
+        && let Some(holder) = parse_holder(&current.content)
+        && holder.alive
+    {
+        return Err(LockError::AlreadyRunning(holder));
+    }
+    if let Some(current) = snapshot {
+        remove_if_unchanged(path, &current)?;
+    }
+    Ok(())
 }
 
 fn create_lock_file(path: &Path, pid: u32, started_at: u64) -> io::Result<()> {
@@ -174,21 +264,55 @@ fn parse_holder(text: &str) -> Option<Holder> {
 
 #[cfg(target_os = "linux")]
 fn pid_alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+    let proc_dir = Path::new("/proc").join(pid.to_string());
+    match fs::read_to_string(proc_dir.join("stat")) {
+        Ok(text) => match text.rfind(')') {
+            Some(close) => text[close + 1..]
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(|state| state != 'Z'),
+            None => true,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => proc_dir.exists(),
+    }
 }
 
 #[cfg(windows)]
 fn pid_alive(pid: u32) -> bool {
     let filter = format!("PID eq {pid}");
     let output = std::process::Command::new("tasklist")
-        .args(["/FI", &filter, "/NH"])
+        .args(["/FO", "CSV", "/FI", &filter])
         .output();
-    match output {
-        Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
-        }
-        _ => false,
+    let Ok(output) = output else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
     }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let expected = pid.to_string();
+    let mut saw_row = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("INFO") {
+            continue;
+        }
+        let fields: Vec<&str> = line
+            .trim_matches('"')
+            .split("\",\"")
+            .map(|field| field.trim_matches('"'))
+            .collect();
+        if fields.len() < 2 {
+            continue;
+        }
+        saw_row = true;
+        if fields[1] == expected {
+            return true;
+        }
+    }
+    if saw_row { false } else { true }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -271,6 +395,12 @@ mod tests {
     fn holder_is_none_for_missing_file() {
         let temp = TempDir::new("lock-missing");
         assert!(Guard::try_holder(temp.path().join("nope")).is_none());
+    }
+
+    #[test]
+    fn pid_alive_matches_current_process() {
+        assert!(pid_alive(std::process::id()));
+        assert!(!pid_alive(999_999));
     }
 
     #[test]
