@@ -172,10 +172,35 @@ Used only when `0x8070` is absent.
 
 ### `0x1b04` REPROG_CONTROLS_V4
 
-- fn 0: reply `[count]`.
-- fn 1 `getCidInfo(index)`: `[control_id_u16, task_id_u16, flags]`.
-- Read-only in this module. `setCidReporting` is deliberately not implemented
-  because the mapping/divert layout is not certain enough to write safely.
+- fn 0 `getCount`: reply `[count]`.
+- fn 1 `getCidInfo(index)`:
+  `[control_id_u16, task_id_u16, flags, pos, group, group_mask, extra_flags]`.
+  Flags byte: mouse `0x01`, fkey `0x02`, hotkey `0x04`, fn-toggle `0x08`,
+  reprogrammable `0x10`, divertable `0x20`, persistently divertable `0x40`,
+  virtual `0x80`; extra-flags bit 0 is the raw-XY capability.
+- fn 2 `getCidReporting(cid)`:
+  `[control_id_u16, flags, remapped_u16, flags_high]`; flags bit 0 diverted,
+  bit 2 persistently diverted, bit 4 raw-XY diverted. `remapped` is the
+  target control id, or 0 for "itself".
+- fn 3 `setCidReporting(cid, flags, remap)`: five parameter bytes
+  `[cid_u16, flags, remap_u16]` in a long report. Each flags value bit has a
+  sibling valid bit (divert `0x01`/`0x02`, persist `0x04`/`0x08`, raw-XY
+  `0x10`/`0x20`); flags without a valid bit are left unchanged. `remap` is
+  the target control id, the control's own id to restore its default, or 0
+  to keep the current mapping. The device echoes the request packet.
+- Only targets the source control's group mask names (group mask bit
+  `1 << (group - 1)`) plus the control itself are written; anything else is
+  refused before writing. Divert/persist/raw-XY state is preserved.
+  `apply` writes only buttons whose effective mapping changes, verifies by
+  read-back, and rolls earlier writes back if a later one fails.
+- Hardware (2026-12-10, details in `modules/logitech-hidpp/CLEANROOM.md`):
+  the write/read-back path was proven on a G512 (divert toggle, self-remap,
+  restore byte-identical). The G502 X firmware has no `0x1b04` feature at
+  all, and the G512's probed table offers no non-self target (all group
+  masks zero), so `buttons.map` is writable on neither unit today: absent
+  on the G502 X, read-only on the G512. The generic remap is also
+  temporary device state (reset by a HID++ configuration reset); stored
+  per-profile bindings remain the `0x8100` onboard path.
 
 ## 4. Static descriptor table
 
@@ -217,7 +242,7 @@ Settings are generated only from probed features:
 | `lighting.effect` | zones | `0x8070` |
 | `lighting.brightness` | slider | `0x1300`, only if `0x8070` absent |
 | `buttons.count` | readout | `0x1b04` |
-| `buttons.map` | buttons, read-only | `0x1b04` |
+| `buttons.map` | buttons (writable only when hardware-verified and a real target exists, else read-only) | `0x1b04` |
 
 Panels are emitted in class-appropriate order: Lighting, Performance
 (DPI/rate), Buttons, Device (battery/firmware). Empty panels are omitted.
@@ -250,6 +275,7 @@ otherwise the reply is `{"timeout":true}`.
 - No HID++ notification reading on the interrupt pipe. `events` polls battery as
   a fallback; real notifications are not parsed.
 - No store-and-forward retry policy. One request is in flight per device.
-- Nothing in this crate has run against a real G502 X, G512 or G933. The
-  `/dev/hidraw*` nodes on the development host are root-only, so the build and
-  tests use a fake transport.
+- Most of this crate has not run against a real G502 X, G512 or G933; tests
+  use a fake transport. Dated exceptions are recorded in
+  `modules/logitech-hidpp/CLEANROOM.md`: onboard profiles (`0x8100`, G502
+  HERO) and the `0x1b04` remap write path (G512, 2026-12-10).
