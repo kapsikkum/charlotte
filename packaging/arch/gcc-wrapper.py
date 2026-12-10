@@ -1,21 +1,83 @@
 #!/usr/bin/env python3
 """Linker wrapper for the Arch build.
 
-zstd-sys bundles libzstd.a inside its rlib. Arch rustc links with ld.lld,
-which does not pull the archive member defining ZSTD_decompressStream
-(somehow only that one object is missed; all other ZSTD_* resolve), leaving
-an undefined symbol at the charlotte-app link. --whole-archive on the
-zstd-sys rlib forces every bundled member in, regardless of search order.
+Arch rustc links with ld.lld (single-pass archive search) through gcc, whose
+collect2 does not preserve -Wl,--start-group/--whole-archive inserted here.
+zstd-sys bundles libzstd.a inside its rlib, and lld misses the object
+defining ZSTD_decompressStream, leaving an undefined symbol.
+
+So this wrapper bypasses gcc/collect2: it translates the gcc-style argv
+rustc passes (strip -Wl, prefixes, drop -m64/-nodefaultlibs/-fuse-ld=*),
+injects the crt objects gcc would have added, whole-archives the zstd-sys
+rlib (whose bundled members must all be linked regardless of search
+order), appends the usual system libraries, and execs ld.lld directly.
 """
 import os
+import subprocess
 import sys
 
-args = sys.argv[1:]
-out = []
-for arg in args:
-    base = os.path.basename(arg)
-    if base.startswith("libzstd_sys-") and base.endswith(".rlib"):
-        out += ["-Wl,--whole-archive", arg, "-Wl,--no-whole-archive"]
-    else:
-        out.append(arg)
-os.execvp("cc", ["cc"] + out)
+
+def crt_files():
+    names = ["crt1.o", "crti.o", "crtbeginS.o", "crtendS.o", "crtn.o"]
+    paths = []
+    for name in names:
+        out = subprocess.run(
+            ["cc", "-print-file-name=" + name],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        if out and out != name and os.path.exists(out):
+            paths.append(out)
+    return paths
+
+
+def main():
+    args = sys.argv[1:]
+    crt = crt_files()
+    head = crt[:3]  # crt1, crti, crtbeginS (before user objects)
+    if "-shared" in args:
+        # Shared libs (proc-macro .so) must not include crt1.o/_start.
+        head = [p for p in head if os.path.basename(p) != "crt1.o"]
+    tail_crt = crt[3:]  # crtendS, crtn (after user objects)
+    out = ["-m", "elf_x86_64"] + head
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg in ("-m64", "-nodefaultlibs", "-lgcc_s") or arg.startswith("-fuse-ld="):
+            continue
+        if arg.startswith("-Wl,"):
+            out += arg[4:].split(",")
+            continue
+        base = os.path.basename(arg)
+        if base.startswith("libzstd_sys-") and base.endswith(".rlib"):
+            out += ["--whole-archive", arg, "--no-whole-archive"]
+        else:
+            out.append(arg)
+    def print_file_name(name):
+        found = subprocess.run(
+            ["cc", "-print-file-name=" + name],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        return found if found and os.path.exists(found) else None
+
+    gcc_s_file = print_file_name("libgcc_s.so.1")
+    gcc_s = gcc_s_file or "-lgcc_s"
+    # Must precede rustc's own -lgcc_s/-lc tokens in the argv. libgcc.a and
+    # libgcc_s.so.1 live in different dirs (version subdir vs top lib dir).
+    pos = 2 if out[:2] == ["-m", "elf_x86_64"] else 0
+    extra_dirs = []
+    for candidate in (print_file_name("libgcc.a"), gcc_s_file):
+        if candidate:
+            directory = os.path.dirname(candidate)
+            if directory not in extra_dirs:
+                extra_dirs.append(directory)
+    for directory in reversed(extra_dirs):
+        out.insert(pos, "-L" + directory)
+    out += ["--no-as-needed", "-lgcc", gcc_s, "-lc", "-lm",
+            "-lpthread", "-ldl", "-lutil"]
+    out += tail_crt
+    os.execvp("ld.lld", ["ld.lld"] + out)
+
+
+if __name__ == "__main__":
+    main()
