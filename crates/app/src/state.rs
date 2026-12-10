@@ -4,7 +4,7 @@
 //! through this type, which owns the live child processes, the current
 //! snapshots, and the persisted configuration.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use charlotte_core::Discovery;
@@ -14,6 +14,7 @@ use charlotte_module_host::{
     HostError, HostedModule, LoadState, ModuleHandle, ProcessModule, default_paths,
 };
 use charlotte_platform::paths::Paths;
+use charlotte_platform::permissions::{self, HidAccess};
 
 use crate::conflict::{self, RunningApp};
 use crate::export;
@@ -25,6 +26,74 @@ struct Record {
     info: DeviceInfo,
     snapshot: Snapshot,
     read_error: Option<String>,
+}
+
+/// Everything the window renders, detached from the live module processes so
+/// it can be built on the worker thread and handed to the UI thread.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub bundle: Bundle,
+    pub config_path: PathBuf,
+    pub config_error: Option<String>,
+    pub paths: Option<Paths>,
+    pub search_paths: Vec<PathBuf>,
+    pub path_errors: Vec<String>,
+    pub blocked: Vec<HidAccess>,
+    /// `permissions::scan` failure, if any; hides no warning behind "readable".
+    pub scan_error: Option<String>,
+    /// Read error per device index, if the module could not be read.
+    pub read_errors: Vec<Option<String>>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            bundle: Bundle::build(Vec::new(), Vec::new()),
+            config_path: PathBuf::from(charlotte_engine::config::FILE_NAME),
+            config_error: None,
+            paths: None,
+            search_paths: Vec::new(),
+            path_errors: Vec::new(),
+            blocked: Vec::new(),
+            scan_error: None,
+            read_errors: Vec::new(),
+        }
+    }
+}
+
+impl View {
+    /// Directory modules are installed into, or a relative fallback.
+    pub fn modules_dir(&self) -> PathBuf {
+        self.paths.as_ref().map_or_else(
+            || PathBuf::from("modules"),
+            |paths| paths.modules_dir.clone(),
+        )
+    }
+
+    /// One-line explanation for the access banner, or None when all nodes
+    /// are readable.
+    pub fn access_warning(&self) -> Option<String> {
+        if let Some(error) = &self.scan_error {
+            return Some(format!("Could not check HID access: {error}"));
+        }
+        access_warning(&self.blocked)
+    }
+
+    /// Short heading that matches [`View::empty_hint`].
+    pub fn empty_title(&self) -> &'static str {
+        empty_title(&self.bundle.modules)
+    }
+
+    /// Honest hint for the empty device stage or module list.
+    pub fn empty_hint(&self) -> String {
+        empty_hint(
+            &self.bundle.modules,
+            self.paths.as_ref(),
+            &self.search_paths,
+            &self.path_errors,
+            self.scan_error.as_deref(),
+        )
+    }
 }
 
 /// Everything the window needs, owned by the application shell.
@@ -41,6 +110,10 @@ pub struct State {
     hosted: Vec<HostedModule>,
     records: Vec<Record>,
     running: Vec<RunningApp>,
+    /// Supported HID nodes the current user cannot open.
+    blocked: Vec<HidAccess>,
+    /// `permissions::scan` failure from the last reload, if any.
+    scan_error: Option<String>,
     pub bundle: Bundle,
 }
 
@@ -88,6 +161,8 @@ impl State {
             hosted,
             records: Vec::new(),
             running,
+            blocked: Vec::new(),
+            scan_error: None,
             bundle: Bundle::build(Vec::new(), Vec::new()),
         };
         state.reload();
@@ -97,6 +172,25 @@ impl State {
     /// Re-enumerate every loaded module, re-read every device, rebuild the view.
     pub fn reload(&mut self) {
         self.running = conflict::running_apps();
+        match permissions::scan() {
+            Ok(accesses) => {
+                self.scan_error = None;
+                self.blocked = accesses
+                    .into_iter()
+                    .filter(|access| {
+                        !access.accessible
+                            && matches!(
+                                access.vendor,
+                                permissions::LOGITECH_VENDOR | permissions::RAZER_VENDOR
+                            )
+                    })
+                    .collect();
+            }
+            Err(error) => {
+                self.scan_error = Some(error.to_string());
+                self.blocked = Vec::new();
+            }
+        }
         let mut records = Vec::new();
 
         for (module_index, module) in self.hosted.iter_mut().enumerate() {
@@ -117,45 +211,61 @@ impl State {
         self.rebuild();
     }
 
-    /// Apply one setting for one device. Returns a short human note on success
-    /// and an error string on failure; the caller shows either inline.
-    pub fn apply(
+    /// Record index for one device identity (module id + device id), if the
+    /// device is still enumerated.
+    pub fn find_record(&self, module: &str, device_id: &str) -> Option<usize> {
+        self.records.iter().position(|record| {
+            record.info.id == device_id
+                && self
+                    .hosted
+                    .get(record.module)
+                    .is_some_and(|hosted| hosted.id() == module)
+        })
+    }
+
+    /// Apply by device identity + setting key, resolved at process time so a
+    /// reload/reorder between click and apply cannot hit the wrong device.
+    pub fn apply_by_identity(
         &mut self,
-        device_index: usize,
-        setting_index: usize,
+        module: &str,
+        device_id: &str,
+        setting_key: &str,
         raw: &str,
     ) -> Result<String, String> {
-        let device = self
-            .bundle
-            .device(device_index)
-            .ok_or_else(|| format!("no device at index {device_index}"))?;
-        let record_index = device.record;
-        let key = device
+        let Some(record_index) = self.find_record(module, device_id) else {
+            return Err("device changed; setting not applied".to_owned());
+        };
+        if !self.records[record_index]
+            .info
             .settings
-            .get(setting_index)
-            .map(|setting| setting.key.clone())
-            .ok_or_else(|| format!("no setting at index {setting_index}"))?;
-        let label = device
-            .settings
-            .get(setting_index)
-            .map(|setting| setting.label.clone())
-            .unwrap_or_else(|| key.clone());
+            .contains_key(setting_key)
+        {
+            return Err("device changed; setting not applied".to_owned());
+        }
+        self.apply_key(record_index, setting_key, raw)
+    }
 
+    fn apply_key(&mut self, record_index: usize, key: &str, raw: &str) -> Result<String, String> {
         let record = self
             .records
             .get(record_index)
-            .ok_or_else(|| format!("device {device_index} is gone"))?;
+            .ok_or_else(|| format!("device at record {record_index} is gone"))?;
         let module_index = record.module;
         let device_id = record.info.id.clone();
         let caps: SettingCaps = record
             .info
             .settings
-            .get(&key)
+            .get(key)
             .cloned()
             .ok_or_else(|| format!("module does not declare `{key}`"))?;
-        let current = record.snapshot.state.get(&key).cloned();
+        let label = if caps.label.is_empty() {
+            caps.kind.as_str().to_owned()
+        } else {
+            caps.label.clone()
+        };
+        let current = record.snapshot.state.get(key).cloned();
 
-        let change = change_for(&caps, &key, raw, current.as_ref())?;
+        let change = change_for(&caps, key, raw, current.as_ref())?;
         let requested = change.value.clone();
 
         let (applied, reread) = {
@@ -187,7 +297,7 @@ impl State {
         let record = self
             .records
             .get_mut(record_index)
-            .ok_or_else(|| format!("device {device_index} is gone"))?;
+            .ok_or_else(|| format!("device at record {record_index} is gone"))?;
         match reread {
             Ok(snapshot) => {
                 record.snapshot = snapshot;
@@ -197,7 +307,10 @@ impl State {
                 if let Some(state) = &applied.state {
                     record.snapshot.state = state.clone();
                 }
-                record.snapshot.state.insert(key, applied.actual.clone());
+                record
+                    .snapshot
+                    .state
+                    .insert(key.to_owned(), applied.actual.clone());
                 record.read_error = Some(error.to_string());
             }
         }
@@ -221,6 +334,11 @@ impl State {
     }
 
     /// Change one persisted application setting.
+    ///
+    /// Reserved for the tray/update integration: the settings screen only
+    /// shows controls that actually change behaviour, so this is not exposed
+    /// in the UI yet.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_app_toggle(&mut self, name: &str, value: bool) -> Result<(), String> {
         match name {
             "start_minimized" => self.config.app.start_minimized = value,
@@ -274,46 +392,41 @@ impl State {
         export::write(&dir, &self.config, &devices, now)
     }
 
-    /// Honest hint for the empty device stage or module list.
-    pub fn empty_hint(&self) -> String {
-        if self.bundle.modules.is_empty() {
-            let dir = self.paths.as_ref().map_or_else(
-                || PathBuf::from("modules"),
-                |paths| paths.modules_dir.clone(),
-            );
-            let searched = self
-                .search_paths
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut hint = format!(
-                "No modules found. Drop a module folder into {} and refresh. Searched: {searched}.",
-                dir.display()
-            );
-            if !self.path_errors.is_empty() {
-                hint.push_str(" Cannot read: ");
-                hint.push_str(&self.path_errors.join("; "));
-                hint.push('.');
-            }
-            hint
-        } else if !self.bundle.modules.iter().any(|module| module.ok) {
-            "No module loaded. Open Modules to see the load error, or fix the module folder and refresh."
-                .to_owned()
-        } else {
-            "No supported devices connected. Connect a device, then refresh.".to_owned()
+    /// One-line explanation for the access banner, or None when all nodes
+    /// are readable.
+    pub fn access_warning(&self) -> Option<String> {
+        if let Some(error) = &self.scan_error {
+            return Some(format!("Could not check HID access: {error}"));
         }
+        access_warning(&self.blocked)
     }
 
-    pub fn modules_dir(&self) -> PathBuf {
-        self.paths.as_ref().map_or_else(
-            || PathBuf::from("modules"),
-            |paths| paths.modules_dir.clone(),
+    /// Honest hint for the empty device stage or module list.
+    pub fn empty_hint(&self) -> String {
+        empty_hint(
+            &self.bundle.modules,
+            self.paths.as_ref(),
+            &self.search_paths,
+            &self.path_errors,
+            self.scan_error.as_deref(),
         )
     }
 
-    pub fn search_paths(&self) -> &[PathBuf] {
-        &self.search_paths
+    /// Detached render snapshot for the UI thread.
+    pub fn view(&self) -> View {
+        View {
+            bundle: self.bundle.clone(),
+            config_path: self.config_path.clone(),
+            config_error: self.config_error.clone(),
+            paths: self.paths.clone(),
+            search_paths: self.search_paths.clone(),
+            path_errors: self.path_errors.clone(),
+            blocked: self.blocked.clone(),
+            scan_error: self.scan_error.clone(),
+            read_errors: (0..self.bundle.devices.len())
+                .map(|index| self.record_error(index))
+                .collect(),
+        }
     }
 
     fn rebuild(&mut self) {
@@ -329,6 +442,13 @@ impl State {
                 info: record.info.clone(),
                 snapshot: record.snapshot.clone(),
                 conflict: conflict::conflict_for(&record.info.vendor, &self.running),
+                wireframe: self.hosted.get(record.module).and_then(|module| {
+                    record
+                        .info
+                        .wireframe
+                        .as_deref()
+                        .and_then(|declared| resolve_wireframe(&module.module.dir, declared))
+                }),
             });
         }
 
@@ -382,6 +502,21 @@ fn enumerate_records(
     Ok(records)
 }
 
+/// Resolve a module-declared wireframe against the module's own directory.
+/// Inline SVG markup is not a file and is left to the generic stage art.
+fn resolve_wireframe(base: &Path, declared: &str) -> Option<PathBuf> {
+    if declared.trim_start().starts_with('<') {
+        return None;
+    }
+    let path = Path::new(declared);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        base.join(path)
+    };
+    path.is_file().then_some(path)
+}
+
 fn unreadable_paths(paths: &[PathBuf]) -> Vec<String> {
     let mut errors = Vec::new();
     for path in paths {
@@ -393,6 +528,91 @@ fn unreadable_paths(paths: &[PathBuf]) -> Vec<String> {
         }
     }
     errors
+}
+
+fn empty_title(modules: &[ModuleVm]) -> &'static str {
+    if modules.is_empty() {
+        "No modules found"
+    } else if !modules.iter().any(|module| module.ok) {
+        "No module loaded"
+    } else {
+        "No supported devices connected"
+    }
+}
+
+fn empty_hint(
+    modules: &[ModuleVm],
+    paths: Option<&Paths>,
+    search_paths: &[PathBuf],
+    path_errors: &[String],
+    scan_error: Option<&str>,
+) -> String {
+    let mut hint = if modules.is_empty() {
+        let dir = paths.map_or_else(
+            || PathBuf::from("modules"),
+            |paths| paths.modules_dir.clone(),
+        );
+        let searched = search_paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut hint = format!(
+            "No modules found. Drop a module folder into {} and refresh. Searched: {searched}.",
+            dir.display()
+        );
+        if !path_errors.is_empty() {
+            hint.push_str(" Cannot read: ");
+            hint.push_str(&path_errors.join("; "));
+            hint.push('.');
+        }
+        hint
+    } else if !modules.iter().any(|module| module.ok) {
+        "No module loaded. Open Modules to see the load error, or fix the module folder and refresh."
+            .to_owned()
+    } else {
+        "No supported devices connected. Connect a device, then refresh.".to_owned()
+    };
+    if let Some(error) = scan_error {
+        hint.push_str(&format!(" Could not check HID access: {error}."));
+    }
+    hint
+}
+
+fn access_warning(blocked: &[HidAccess]) -> Option<String> {
+    if blocked.is_empty() {
+        return None;
+    }
+    let names = blocked
+        .iter()
+        .map(|access| {
+            let raw = access.name.trim();
+            let mut words = raw.split_whitespace();
+            let first = words.next().unwrap_or("");
+            let second = words.next();
+            let name = if raw.is_empty() {
+                "HID device".to_owned()
+            } else if second.is_some_and(|second| second.eq_ignore_ascii_case(first)) {
+                // Kernel names often repeat the vendor: "Logitech Logitech G933".
+                let rest = words.collect::<Vec<_>>().join(" ");
+                if rest.is_empty() {
+                    first.to_owned()
+                } else {
+                    format!("{first} {rest}")
+                }
+            } else {
+                raw.to_owned()
+            };
+            format!(
+                "{name} ({:04x}:{:04x}, {})",
+                access.vendor, access.product, access.node
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "{names} cannot be opened. Grant HID access, then rescan."
+    ))
 }
 
 #[cfg(test)]
@@ -459,7 +679,7 @@ mod tests {
         state.set_app_toggle("start_minimized", false).unwrap();
         state.set_app_toggle("close_to_tray", false).unwrap();
 
-        let text = std::fs::read_to_string(&paths.config_dir.join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(paths.config_dir.join("config.toml")).unwrap();
         assert!(text.contains("start_minimized = false"));
         assert!(text.contains("close_to_tray = false"));
 
@@ -470,7 +690,7 @@ mod tests {
 
         let mut reset = reloaded;
         reset.reset_config().unwrap();
-        let text = std::fs::read_to_string(&paths.config_dir.join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(paths.config_dir.join("config.toml")).unwrap();
         assert!(text.contains("start_minimized = true"));
         assert!(reset.config.app.start_minimized);
     }
@@ -495,6 +715,7 @@ mod tests {
         let hint = state.empty_hint();
         assert!(hint.contains(&paths.modules_dir.display().to_string()));
         assert!(hint.contains("Searched"));
+        assert_eq!(state.view().empty_title(), "No modules found");
     }
 
     #[test]
@@ -503,8 +724,10 @@ mod tests {
         let paths = paths_under(dir.path());
         let discovery = empty_discovery(dir.path());
         let mut state = State::load_with(&discovery, Some(paths));
-        let error = state.apply(0, 0, "50").unwrap_err();
-        assert!(error.contains("no device"), "{error}");
+        let error = state
+            .apply_by_identity("mock", "missing-device", "pointer.dpi", "50")
+            .unwrap_err();
+        assert!(error.contains("device changed"), "{error}");
     }
 
     #[test]
@@ -519,6 +742,71 @@ mod tests {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with("charlotte-settings-"), "{name}");
         assert!(name.ends_with(".toml"));
+    }
+
+    #[test]
+    fn module_wireframes_resolve_inside_the_module_directory() {
+        let dir = TempDir::new("wireframe");
+        let art = dir.path().join("wireframes/device.svg");
+        std::fs::create_dir_all(art.parent().unwrap()).unwrap();
+        std::fs::write(&art, "<svg/>").unwrap();
+        assert_eq!(
+            resolve_wireframe(dir.path(), "wireframes/device.svg"),
+            Some(art)
+        );
+        assert_eq!(
+            resolve_wireframe(dir.path(), "wireframes/missing.svg"),
+            None
+        );
+        assert_eq!(resolve_wireframe(dir.path(), "<svg/>"), None);
+    }
+
+    #[test]
+    fn access_warning_names_blocked_nodes_once() {
+        let view = View {
+            blocked: vec![HidAccess {
+                node: "/dev/hidraw4".to_owned(),
+                vendor: 0x046d,
+                product: 0x0a5b,
+                name: "Logitech Logitech G933 Gaming Wireless Headset".to_owned(),
+                accessible: false,
+                error: Some("permission denied".to_owned()),
+            }],
+            ..View::default()
+        };
+        let warning = view.access_warning().expect("blocked node warning");
+        assert!(
+            warning.starts_with("Logitech G933 Gaming Wireless Headset (046d:0a5b, /dev/hidraw4)"),
+            "{warning}"
+        );
+        assert!(!warning.contains("Logitech Logitech"), "{warning}");
+    }
+
+    #[test]
+    fn apply_by_identity_without_device_is_an_honest_error() {
+        let dir = TempDir::new("identity");
+        let paths = paths_under(dir.path());
+        let discovery = empty_discovery(dir.path());
+        let mut state = State::load_with(&discovery, Some(paths));
+        assert_eq!(state.find_record("mock", "nope"), None);
+        let error = state
+            .apply_by_identity("mock", "nope", "sync", "true")
+            .unwrap_err();
+        assert_eq!(error, "device changed; setting not applied");
+    }
+
+    #[test]
+    fn scan_error_surfaces_in_warning_and_empty_hint() {
+        let view = View {
+            scan_error: Some("boom".to_owned()),
+            ..View::default()
+        };
+        let warning = view.access_warning().expect("scan error warning");
+        assert!(
+            warning.contains("Could not check HID access: boom"),
+            "{warning}"
+        );
+        assert!(view.empty_hint().contains("boom"), "{}", view.empty_hint());
     }
 
     #[test]

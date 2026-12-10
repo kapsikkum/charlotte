@@ -6,7 +6,7 @@
 //! dependency so the model can be unit-tested headlessly.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use charlotte_device_core::{
     Change, DeviceInfo, ModuleManifest, Panel, SettingCaps, SettingKind, Snapshot, Transport, Value,
@@ -122,6 +122,7 @@ pub enum BlockVm {
         value: i32,
         min: i32,
         max: i32,
+        step: i32,
         display: String,
         setting: usize,
     },
@@ -133,7 +134,8 @@ pub enum BlockVm {
     Matrix {
         rows: u16,
         cols: u16,
-        lit: Vec<bool>,
+        /// One entry per cell in row-major order: the cell's colour when lit.
+        colors: Vec<Option<String>>,
         setting: usize,
     },
     Zones {
@@ -149,10 +151,22 @@ pub enum BlockVm {
         label: String,
         setting: usize,
     },
+    Buttons {
+        buttons: Vec<ButtonVm>,
+        setting: usize,
+    },
     Readout {
         label: String,
         value: String,
     },
+}
+
+/// One remappable button and the action the device currently reports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ButtonVm {
+    pub id: String,
+    pub label: String,
+    pub action: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -195,6 +209,8 @@ pub struct DeviceVm {
     pub battery: Option<u8>,
     pub class: DeviceClass,
     pub wireframe: Wireframe,
+    /// Module-shipped SVG for this device, when it resolved to a real file.
+    pub wireframe_image: Option<PathBuf>,
     /// Short capability summary under the wireframe on the stage.
     pub summary: String,
     /// Running vendor app that can overwrite this device's settings.
@@ -225,6 +241,8 @@ pub struct DeviceInput {
     pub info: DeviceInfo,
     pub snapshot: Snapshot,
     pub conflict: Option<String>,
+    /// Resolved path to the wireframe the module ships for this device.
+    pub wireframe: Option<PathBuf>,
 }
 
 /// Everything the shell renders in one snapshot.
@@ -474,6 +492,7 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
         battery: battery(snapshot),
         class,
         wireframe: wireframe_for(info.pid, class),
+        wireframe_image: input.wireframe.clone(),
         summary,
         conflict: input.conflict.clone(),
         panels,
@@ -532,7 +551,16 @@ fn panel_vm(
     let mut matrix = false;
     let mut buttons = false;
     for key in &panel.settings {
-        let setting = setting_index.get(key).copied().unwrap_or(0);
+        let setting = match setting_index.get(key).copied() {
+            Some(setting) => setting,
+            None => {
+                blocks.push(BlockVm::Readout {
+                    label: key.clone(),
+                    value: "not indexed by the shell".to_owned(),
+                });
+                continue;
+            }
+        };
         match settings.get(key) {
             Some(caps) => {
                 matrix |= caps.kind == SettingKind::Matrix;
@@ -586,15 +614,28 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
     let value = current.or(caps.default.as_ref());
     match &caps.kind {
         SettingKind::Slider => {
-            let min = caps.min.unwrap_or(0.0).round() as i32;
-            let max = caps.max.unwrap_or(100.0).round() as i32;
+            let raw_min = caps.min.unwrap_or(0.0);
+            let raw_max = caps.max.unwrap_or(100.0);
+            let min = raw_min.round() as i32;
+            let max = raw_max.round() as i32;
+            if !raw_min.is_finite() || !raw_max.is_finite() || min > max {
+                return vec![BlockVm::Readout {
+                    label: label(),
+                    value: value.map(value_text).unwrap_or_else(|| "—".to_owned()),
+                }];
+            }
+            let step = caps
+                .step
+                .filter(|step| step.is_finite() && *step >= 1.0)
+                .map_or(1, |step| step.round() as i32);
             let number = value.and_then(Value::as_f64).unwrap_or(min as f64);
-            let shown = number.round() as i32;
+            let shown = snap(number, min, max, step);
             vec![BlockVm::Slider {
                 label: label(),
                 value: shown,
                 min,
                 max,
+                step,
                 display: display_value(shown, caps.unit.as_deref()),
                 setting,
             }]
@@ -627,7 +668,13 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
         }
         SettingKind::Toggle => vec![BlockVm::Toggle {
             label: label(),
-            on: value.and_then(Value::as_bool).unwrap_or(false),
+            on: value
+                .and_then(|value| {
+                    value
+                        .as_bool()
+                        .or_else(|| value.as_i64().map(|number| number != 0))
+                })
+                .unwrap_or(false),
             setting,
         }],
         SettingKind::Color => vec![BlockVm::Color {
@@ -646,10 +693,10 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                 .map(|layout| (layout.rows, layout.cols))
                 .unwrap_or((0, 0));
             let lit_map = value.and_then(object_map);
-            let mut lit = Vec::with_capacity(rows as usize * cols as usize);
+            let mut colors = Vec::with_capacity(rows as usize * cols as usize);
             for row in 0..rows {
                 for col in 0..cols {
-                    let on = caps
+                    let color = caps
                         .layout
                         .as_ref()
                         .and_then(|layout| {
@@ -659,15 +706,15 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                                 .find(|key| key.row == row && key.col == col)
                         })
                         .and_then(|key| key.id.as_ref())
-                        .map(|id| lit_map.is_some_and(|map| map.contains_key(id)))
-                        .unwrap_or(false);
-                    lit.push(on);
+                        .and_then(|id| lit_map.and_then(|map| map.get(id)))
+                        .and_then(cell_color);
+                    colors.push(color);
                 }
             }
             vec![BlockVm::Matrix {
                 rows,
                 cols,
-                lit,
+                colors,
                 setting,
             }]
         }
@@ -690,18 +737,30 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                                 .and_then(JsonValue::as_str)
                                 .filter(|color| is_hex_color(color))
                         })
-                        .unwrap_or("")
-                        .to_owned();
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_default();
                     let name = state
                         .and_then(JsonValue::as_object)
                         .and_then(|object| object.get("effect"))
                         .and_then(JsonValue::as_str)
                         .unwrap_or("");
+                    // Plain colours from older modules mean a fixed effect, and
+                    // an effect object without a mode field is inferred from the
+                    // effect name so the editor highlights the right chip.
                     let mode = state
                         .and_then(JsonValue::as_object)
                         .and_then(|object| object.get("mode"))
                         .and_then(JsonValue::as_u64)
-                        .unwrap_or(0) as u8;
+                        .map_or_else(
+                            || match name {
+                                "fixed" => 1,
+                                "breathing" => 2,
+                                "cycle" => 3,
+                                _ if color.is_empty() => 0,
+                                _ => 1,
+                            },
+                            |mode| mode.min(3) as u8,
+                        );
                     let shown = match (name, color.as_str()) {
                         ("", "") => "—".to_owned(),
                         ("", color) => color.to_owned(),
@@ -735,11 +794,20 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                         };
                         let (Some(id), Some(task)) = (
                             object.get("id").and_then(JsonValue::as_str),
-                            object.get("task").and_then(JsonValue::as_u64),
+                            object.get("task"),
                         ) else {
                             continue;
                         };
-                        tasks.insert(id, format!("0x{task:04x}"));
+                        let task = match task {
+                            JsonValue::Number(number) => {
+                                number.as_u64().map(|task| format!("0x{task:04x}"))
+                            }
+                            JsonValue::String(task) if !task.is_empty() => Some(task.clone()),
+                            _ => None,
+                        };
+                        if let Some(task) = task {
+                            tasks.insert(id, task);
+                        }
                     }
                 }
                 Some(Value::Other(JsonValue::Object(map))) => {
@@ -751,29 +819,55 @@ fn block_vms(caps: &SettingCaps, setting: usize, current: Option<&Value>) -> Vec
                 }
                 _ => {}
             }
-            caps.buttons
-                .iter()
-                .map(|button| BlockVm::Readout {
-                    label: if button.label.is_empty() {
-                        button.id.clone()
-                    } else {
-                        button.label.clone()
-                    },
-                    value: tasks.get(button.id.as_str()).cloned().unwrap_or_default(),
-                })
-                .collect()
+            let writable = caps
+                .extra
+                .get("writable")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true);
+            let label = |button: &charlotte_device_core::ButtonCaps| {
+                if button.label.is_empty() {
+                    button.id.clone()
+                } else {
+                    button.label.clone()
+                }
+            };
+            if writable {
+                let buttons = caps
+                    .buttons
+                    .iter()
+                    .map(|button| ButtonVm {
+                        id: button.id.clone(),
+                        label: label(button),
+                        action: tasks
+                            .get(button.id.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| "unassigned".to_owned()),
+                    })
+                    .collect();
+                vec![BlockVm::Buttons { buttons, setting }]
+            } else {
+                caps.buttons
+                    .iter()
+                    .map(|button| BlockVm::Readout {
+                        label: label(button),
+                        value: tasks
+                            .get(button.id.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| "unassigned".to_owned()),
+                    })
+                    .collect()
+            }
         }
         SettingKind::Readout => vec![BlockVm::Readout {
             label: label(),
             value: value.map(value_text).unwrap_or_else(|| "—".to_owned()),
         }],
-        SettingKind::Chart => match value.and_then(last_sample) {
-            Some(text) => vec![BlockVm::Readout {
-                label: label(),
-                value: text,
-            }],
-            None => Vec::new(),
-        },
+        SettingKind::Chart => vec![BlockVm::Readout {
+            label: label(),
+            value: value
+                .and_then(last_sample)
+                .unwrap_or_else(|| "no samples".to_owned()),
+        }],
         SettingKind::Action => vec![BlockVm::Action {
             label: label(),
             setting,
@@ -823,6 +917,33 @@ fn display_value(value: i32, unit: Option<&str>) -> String {
     }
 }
 
+/// Clamp to the declared range and snap to the declared step.
+fn snap(value: f64, min: i32, max: i32, step: i32) -> i32 {
+    if min > max {
+        return min;
+    }
+    let step = step.max(1);
+    let clamped = value.clamp(f64::from(min), f64::from(max));
+    let offset = ((clamped - f64::from(min)) / f64::from(step)).round() as i32;
+    (min + offset * step).clamp(min, max)
+}
+
+/// Colour of one matrix cell: a plain hex string, an object's `color` field,
+/// or the accent when the module only says the cell is on.
+fn cell_color(state: &JsonValue) -> Option<String> {
+    state
+        .as_str()
+        .filter(|color| is_hex_color(color))
+        .or_else(|| {
+            state
+                .as_object()
+                .and_then(|object| object.get("color"))
+                .and_then(JsonValue::as_str)
+                .filter(|color| is_hex_color(color))
+        })
+        .map(str::to_ascii_lowercase)
+}
+
 pub fn is_hex_color(text: &str) -> bool {
     text.len() == 7 && text.starts_with('#') && text[1..].chars().all(|ch| ch.is_ascii_hexdigit())
 }
@@ -854,19 +975,35 @@ pub fn parse_setting_value(
     let raw = raw.trim();
     match &caps.kind {
         SettingKind::Slider => {
-            if let Ok(int) = raw.parse::<i64>() {
-                Ok(Value::Int(int))
-            } else if let Ok(float) = raw.parse::<f64>() {
-                Ok(Value::Float(float))
+            let parsed = raw
+                .parse::<i64>()
+                .map(|int| int as f64)
+                .or_else(|_| raw.parse::<f64>())
+                .map_err(|_| format!("`{raw}` is not a number"))?;
+            if !parsed.is_finite() {
+                return Err(format!("`{raw}` is not a finite number"));
+            }
+            let min = caps.min.unwrap_or(f64::MIN);
+            let max = caps.max.unwrap_or(f64::MAX);
+            if !min.is_finite() || !max.is_finite() || min > max {
+                return Err("slider range is not valid".to_owned());
+            }
+            let mut number = parsed.clamp(min, max);
+            if let Some(step) = caps.step.filter(|step| step.is_finite() && *step > 0.0) {
+                let base = caps.min.unwrap_or(0.0);
+                number = (base + ((number - base) / step).round() * step).clamp(min, max);
+            }
+            if number.fract() == 0.0 && number >= i64::MIN as f64 && number <= i64::MAX as f64 {
+                Ok(Value::Int(number as i64))
             } else {
-                Err(format!("`{raw}` is not a number"))
+                Ok(Value::Float(number))
             }
         }
         SettingKind::Enum => {
-            if let Ok(index) = raw.parse::<usize>() {
-                if let Some(option) = caps.options.get(index) {
-                    return Ok(option.value.clone());
-                }
+            if let Ok(index) = raw.parse::<usize>()
+                && let Some(option) = caps.options.get(index)
+            {
+                return Ok(option.value.clone());
             }
             caps.options
                 .iter()
@@ -891,7 +1028,7 @@ pub fn parse_setting_value(
         }
         SettingKind::Matrix => parse_matrix(caps, raw, current),
         SettingKind::Zones => parse_zones(caps, raw, current),
-        SettingKind::Buttons => parse_buttons(caps, raw),
+        SettingKind::Buttons => parse_buttons(caps, raw, current),
         SettingKind::Action => match raw {
             "run" | "true" | "1" | "on" => Ok(Value::Bool(true)),
             "false" | "0" => Ok(Value::Bool(false)),
@@ -951,7 +1088,8 @@ fn parse_zones(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result
     if raw.starts_with('{') {
         let parsed =
             parse_color_object(raw, caps, |id| caps.zones.iter().any(|zone| zone.id == id))?;
-        return Ok(Value::Other(JsonValue::Object(parsed)));
+        map.extend(parsed);
+        return Ok(Value::Other(JsonValue::Object(map)));
     }
 
     let (zone, color) = raw
@@ -979,7 +1117,41 @@ fn parse_zones(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result
     Ok(Value::Other(JsonValue::Object(map)))
 }
 
-fn parse_buttons(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
+/// Current button map for merging: object form as-is, array form normalized
+/// by `id` (task strings kept, task numbers rendered as `0x…` like the
+/// display path) so other buttons survive a one-button edit.
+fn buttons_current_map(current: Option<&Value>) -> JsonMap<String, JsonValue> {
+    match current {
+        Some(Value::Other(JsonValue::Object(map))) => map.clone(),
+        Some(Value::Other(JsonValue::Array(items))) => {
+            let mut map = JsonMap::new();
+            for item in items {
+                let Some(object) = item.as_object() else {
+                    continue;
+                };
+                let Some(id) = object.get("id").and_then(JsonValue::as_str) else {
+                    continue;
+                };
+                let task = match object.get("task") {
+                    Some(JsonValue::String(task)) if !task.is_empty() => {
+                        Some(JsonValue::String(task.clone()))
+                    }
+                    Some(JsonValue::Number(number)) => number
+                        .as_u64()
+                        .map(|task| JsonValue::String(format!("0x{task:04x}"))),
+                    _ => None,
+                };
+                if let Some(task) = task {
+                    map.insert(id.to_owned(), task);
+                }
+            }
+            map
+        }
+        _ => JsonMap::new(),
+    }
+}
+
+fn parse_buttons(caps: &SettingCaps, raw: &str, current: Option<&Value>) -> Result<Value, String> {
     let value: JsonValue = serde_json::from_str(raw)
         .map_err(|error| format!("buttons value must be JSON: {error}"))?;
     let JsonValue::Object(map) = value else {
@@ -993,7 +1165,11 @@ fn parse_buttons(caps: &SettingCaps, raw: &str) -> Result<Value, String> {
             return Err(format!("button `{id}` needs a non-empty action"));
         }
     }
-    Ok(Value::Other(JsonValue::Object(map)))
+    // One row edits one button; keep the other buttons as the device last
+    // reported them instead of replacing the whole map with a partial one.
+    let mut merged = buttons_current_map(current);
+    merged.extend(map);
+    Ok(Value::Other(JsonValue::Object(merged)))
 }
 
 fn parse_color_object(
@@ -1244,6 +1420,7 @@ mod tests {
                 ),
                 snapshot: snapshot.clone(),
                 conflict: Some("Synapse".to_owned()),
+                wireframe: None,
             },
             DeviceInput {
                 record: 1,
@@ -1275,6 +1452,7 @@ mod tests {
                     extra: Extra::new(),
                 },
                 conflict: None,
+                wireframe: None,
             },
         ]
     }
@@ -1314,11 +1492,15 @@ mod tests {
         }
         match &keyboard.panels[0].blocks[1] {
             BlockVm::Matrix {
-                rows, cols, lit, ..
+                rows, cols, colors, ..
             } => {
                 assert_eq!((*rows, *cols), (2, 2));
-                assert!(lit[0], "k00 is lit");
-                assert!(!lit[3], "k11 is off");
+                assert_eq!(
+                    colors[0].as_deref(),
+                    Some("#ff8800"),
+                    "k00 keeps its colour"
+                );
+                assert_eq!(colors[3], None, "k11 is off");
             }
             other => panic!("expected matrix, got {other:?}"),
         }
@@ -1337,16 +1519,17 @@ mod tests {
         assert_eq!(mouse.panels.len(), 1);
         assert_eq!(mouse.battery, None);
         match &mouse.panels[0].blocks[0] {
-            BlockVm::Readout { label, value } => {
-                assert_eq!(label, "Left click");
-                assert_eq!(value, "left-click");
+            BlockVm::Buttons { buttons, .. } => {
+                assert_eq!(buttons[0].label, "Left click");
+                assert_eq!(buttons[0].action, "left-click");
             }
-            other => panic!("expected button readout, got {other:?}"),
+            other => panic!("expected buttons editor, got {other:?}"),
         }
         match &mouse.panels[0].blocks[1] {
             BlockVm::Zones { zones, .. } => {
                 assert_eq!(zones[0].color, "#00ff00");
                 assert_eq!(zones[0].effect, "#00ff00");
+                assert_eq!(zones[0].mode, 1, "a plain colour means a fixed effect");
             }
             other => panic!("expected zones, got {other:?}"),
         }
@@ -1432,6 +1615,77 @@ mod tests {
             Ok(Value::Float(12.5))
         );
         assert!(parse_setting_value(&caps, "loud", None).is_err());
+        assert!(parse_setting_value(&caps, "inf", None).is_err());
+    }
+
+    #[test]
+    fn slider_snaps_to_the_declared_step_and_range() {
+        let mut caps = caps_slider();
+        caps.step = Some(5.0);
+        assert_eq!(parse_setting_value(&caps, "57", None), Ok(Value::Int(55)));
+        assert_eq!(parse_setting_value(&caps, "58", None), Ok(Value::Int(60)));
+        assert_eq!(
+            parse_setting_value(&caps, "1000", None),
+            Ok(Value::Int(100))
+        );
+        assert_eq!(parse_setting_value(&caps, "-7", None), Ok(Value::Int(0)));
+        caps.step = Some(0.5);
+        assert_eq!(
+            parse_setting_value(&caps, "12.3", None),
+            Ok(Value::Float(12.5))
+        );
+    }
+
+    #[test]
+    fn slider_with_inverted_or_nonfinite_range_degrades_to_readout() {
+        let mut caps = caps_slider();
+        caps.min = Some(80.0);
+        caps.max = Some(20.0);
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)));
+        assert!(
+            matches!(&blocks[0], BlockVm::Readout { label, value } if label == "Brightness" && value == "50"),
+            "inverted range must degrade to readout, got {:?}",
+            blocks[0]
+        );
+        assert_eq!(
+            snap(50.0, 80, 20, 1),
+            80,
+            "snap must not panic on min > max"
+        );
+        assert!(parse_setting_value(&caps, "50", None).is_err());
+
+        caps.min = Some(f64::NAN);
+        caps.max = Some(100.0);
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(50)));
+        assert!(matches!(blocks[0], BlockVm::Readout { .. }));
+        assert!(parse_setting_value(&caps, "50", None).is_err());
+    }
+
+    #[test]
+    fn toggle_accepts_a_numeric_one_from_older_modules() {
+        let caps = SettingCaps::new(SettingKind::Toggle, "Sync");
+        let blocks = block_vms(&caps, 0, Some(&Value::Int(1)));
+        assert!(matches!(blocks[0], BlockVm::Toggle { on: true, .. }));
+    }
+
+    #[test]
+    fn read_only_buttons_stay_readouts() {
+        let mut caps = caps_buttons();
+        caps.extra
+            .insert("writable".to_owned(), JsonValue::Bool(false));
+        let blocks = block_vms(
+            &caps,
+            0,
+            Some(&Value::Other(serde_json::json!({"left": "left-click"}))),
+        );
+        assert!(matches!(&blocks[0], BlockVm::Readout { value, .. } if value == "left-click"));
+    }
+
+    #[test]
+    fn chart_without_samples_is_an_honest_readout() {
+        let caps = SettingCaps::new(SettingKind::Chart, "History");
+        let blocks = block_vms(&caps, 0, None);
+        assert!(matches!(&blocks[0], BlockVm::Readout { value, .. } if value == "no samples"));
     }
 
     #[test]
@@ -1523,9 +1777,46 @@ mod tests {
         );
         assert!(parse_setting_value(&zones, r#"{"logo":{"effect":"sparkle"}}"#, None).is_err());
 
+        // JSON path merges into the current map like the comma path, so a
+        // single-zone edit keeps the other zones.
+        let current = Value::Other(serde_json::json!({"logo": "#000000", "wheel": "#111111"}));
+        let value = parse_setting_value(
+            &zones,
+            r##"{"logo":{"effect":"fixed","color":"#222222"}}"##,
+            Some(&current),
+        )
+        .unwrap();
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({
+                "logo": {"effect": "fixed", "color": "#222222"},
+                "wheel": "#111111"
+            })),
+            "JSON zone edit keeps the other zones"
+        );
+
         let buttons = caps_buttons();
         let value = parse_setting_value(&buttons, "{\"left\":\"back\"}", None).unwrap();
         assert_eq!(value, Value::Other(serde_json::json!({"left": "back"})));
+        let current =
+            Value::Other(serde_json::json!({"left": "left-click", "right": "right-click"}));
+        let value = parse_setting_value(&buttons, "{\"left\":\"back\"}", Some(&current)).unwrap();
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({"left": "back", "right": "right-click"})),
+            "editing one button keeps the rest of the map"
+        );
+        // Array-form current (id/task objects) is normalized into a map first.
+        let current = Value::Other(serde_json::json!([
+            {"id": "left", "task": "left-click"},
+            {"id": "right", "task": "right-click"}
+        ]));
+        let value = parse_setting_value(&buttons, "{\"left\":\"back\"}", Some(&current)).unwrap();
+        assert_eq!(
+            value,
+            Value::Other(serde_json::json!({"left": "back", "right": "right-click"})),
+            "array-form current keeps the other buttons"
+        );
         assert!(parse_setting_value(&buttons, "{\"side\":\"back\"}", None).is_err());
     }
 
@@ -1568,6 +1859,7 @@ mod tests {
             ),
             snapshot: Snapshot::default(),
             conflict: None,
+            wireframe: None,
         };
         let bundle = Bundle::build(Vec::new(), vec![input]);
         match &bundle.devices[0].panels[0].blocks[0] {
