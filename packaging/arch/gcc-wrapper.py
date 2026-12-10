@@ -13,6 +13,9 @@ import os
 import sys
 
 args = sys.argv[1:]
+for i, arg in enumerate(args):
+    if "zstd" in arg.lower():
+        print("ZPOS:%d/%d:%s" % (i, len(args), arg[:200]), file=sys.stderr)
 out = list(args)
 try:
     start = args.index("-Wl,-Bstatic")
