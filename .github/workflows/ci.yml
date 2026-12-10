@@ -91,10 +91,19 @@ jobs:
           rc=$?
           if [ $rc -ne 0 ]; then
             { echo '## makepkg failure tail'; echo '```'; tail -60 /tmp/makepkg.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-            err=$(grep -m1 -E '^(error|==> ERROR)' /tmp/makepkg.log | tr -d '\r' | cut -c1-300)
-            [ -n "$err" ] && echo "::error title=arch build::$err"
+            tail -3 /tmp/makepkg.log | tr '\n' ' ' | tr -d '\r' | cut -c1-300 | while read -r line; do
+              [ -n "$line" ] && echo "::error title=arch tail::$line"
+            done
+            grep -m3 -iE 'error|failed|panicked|no such|permission denied|cannot' /tmp/makepkg.log | while read -r line; do
+              echo "::error title=arch grep::$(echo "$line" | tr -d '\r' | cut -c1-300)"
+            done
           fi
           exit $rc
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: arch-makepkg-log
+          path: /tmp/makepkg.log
       - uses: actions/upload-artifact@v4
         with:
           name: arch-package
