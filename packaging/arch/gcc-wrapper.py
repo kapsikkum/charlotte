@@ -76,9 +76,11 @@ def main():
         out.append(arg)
     # ring's C archive rides inside the libring rlib bundle, but Arch's
     # ld.lld misses the cpu_intel member (OPENSSL_cpuid_setup) even when
-    # the rlib and the .a are whole-archived. Extract that member object
-    # and link it directly at the end; plain object files are always
-    # included. --allow-multiple-definition guards against the bundle copy.
+    # the rlib and the .a are whole-archived, and even linked directly at
+    # the end. Extract that member object and insert it right after the
+    # crt head (early); --allow-multiple-definition guards against the
+    # bundle copy.
+    extracted_objs = []
     for directory in search_dirs:
         try:
             names = os.listdir(directory)
@@ -102,7 +104,9 @@ def main():
                             )
                             extracted = os.path.join(tmpdir, member)
                             if os.path.exists(extracted):
-                                out += ["--allow-multiple-definition", extracted]
+                                extracted_objs.append(extracted)
+    if extracted_objs:
+        out[2 + len(head):2 + len(head)] = ["--allow-multiple-definition"] + extracted_objs
     def print_file_name(name):
         found = subprocess.run(
             ["cc", "-print-file-name=" + name],
