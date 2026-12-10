@@ -466,7 +466,7 @@ fn open_device(item: &Discovered) -> Result<Device<Handle>, HidppError> {
 
 fn probe(
     device: &mut Device<Handle>,
-    table: Option<&DeviceDescriptor>,
+    _table: Option<&DeviceDescriptor>,
     initial_battery: Option<BatteryStatus>,
 ) -> Caps {
     let name = device.name().ok();
@@ -475,20 +475,13 @@ fn probe(
         .ok()
         .map(|entities| firmware::display(&entities));
 
-    let dpi_state = device.dpi().ok();
-    let dpi = dpi_state
-        .and_then(|state| state.range)
-        .or_else(|| table.and_then(|entry| entry.dpi));
+    // Probed range only: with no probed range the DPI setting is omitted.
+    let dpi = device.dpi().ok().and_then(|state| state.range);
 
-    let rate_settable = device.feature(0x1814).is_some();
+    let rate_settable = device.feature(0x1814).is_some() || device.feature(0x8060).is_some();
     let current_rate = device.report_rate().ok();
     let rates = current_rate.map(|current| {
         let mut list = device.report_rates().unwrap_or_default();
-        if list.is_empty() {
-            list = table
-                .map(|entry| entry.report_rates.to_vec())
-                .unwrap_or_default();
-        }
         list.push(current);
         list.retain(|rate| *rate > 0);
         list.sort_unstable_by(|left, right| right.cmp(left));
@@ -581,9 +574,10 @@ fn build_info(
         .map(|entry| entry.wireframe.to_owned())
         .unwrap_or_else(|| class.generic_wireframe().to_owned());
     let transport = if index == 0xff {
-        Transport::Receiver { slot: 0xff }
-    } else {
+        // HID++ 0xff is the direct/wired device index, not a receiver slot.
         Transport::Usb
+    } else {
+        Transport::Receiver { slot: index }
     };
     let settings = build_settings(caps);
     let panels = build_panels(&settings);
@@ -679,6 +673,10 @@ fn build_settings(caps: &Caps) -> BTreeMap<String, SettingCaps> {
                 extra: Extra::new(),
             })
             .collect();
+        // The HID++ control map can be read but not written safely yet, so the
+        // shell shows it as a table instead of an editor.
+        map.extra
+            .insert("writable".to_owned(), JsonValue::Bool(false));
         settings.insert("buttons.map".to_owned(), map);
     }
     settings
@@ -783,35 +781,36 @@ fn read_entry(entry: &mut Entry) -> Result<Snapshot, ModuleError> {
         state.insert("battery.charging".to_owned(), Value::Bool(battery.charging));
     }
 
-    if caps.dpi.is_some() {
-        if let Ok(dpi) = live.device.dpi() {
-            state.insert("pointer.dpi".to_owned(), Value::Int(i64::from(dpi.current)));
-        }
+    if caps.dpi.is_some()
+        && let Ok(dpi) = live.device.dpi()
+    {
+        state.insert("pointer.dpi".to_owned(), Value::Int(i64::from(dpi.current)));
     }
-    if caps.rates.is_some() {
-        if let Ok(rate) = live.device.report_rate() {
-            state.insert(
-                "pointer.report_rate".to_owned(),
-                Value::Int(i64::from(rate)),
-            );
-        }
+    if caps.rates.is_some()
+        && let Ok(rate) = live.device.report_rate()
+    {
+        state.insert(
+            "pointer.report_rate".to_owned(),
+            Value::Int(i64::from(rate)),
+        );
     }
 
     if caps.led.is_some() {
         if let Ok(led) = live.device.led_effects() {
             state.insert("lighting.effect".to_owned(), Value::Other(led_json(&led)));
         }
-    } else if caps.legacy_led {
-        if let Ok(on) = live.device.legacy_led() {
-            state.insert(
-                "lighting.brightness".to_owned(),
-                Value::Int(if on { 100 } else { 0 }),
-            );
-        }
+    } else if caps.legacy_led
+        && let Ok(on) = live.device.legacy_led()
+    {
+        state.insert(
+            "lighting.brightness".to_owned(),
+            Value::Int(if on { 100 } else { 0 }),
+        );
     }
 
-    if let Some(declared) = &caps.controls {
-        let controls = live.device.controls().unwrap_or_else(|_| declared.clone());
+    if caps.controls.is_some()
+        && let Ok(controls) = live.device.controls()
+    {
         state.insert(
             "buttons.count".to_owned(),
             Value::Int(controls.len() as i64),
@@ -880,14 +879,20 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
                     "report rate must be positive".to_owned(),
                 ));
             }
+            if !caps.rate_settable {
+                return Err(ModuleError::Unsupported(
+                    "report rate is not settable on this device".to_owned(),
+                ));
+            }
             let rates = caps.rates.as_ref().ok_or_else(|| {
                 ModuleError::Unsupported("report rate is not supported".to_owned())
             })?;
-            let wanted = rates
-                .iter()
-                .copied()
-                .min_by_key(|hz| (i64::from(*hz) - requested).unsigned_abs())
-                .ok_or_else(|| ModuleError::Unsupported("no report rates".to_owned()))?;
+            let wanted = u16::try_from(requested)
+                .ok()
+                .filter(|hz| rates.contains(hz))
+                .ok_or_else(|| {
+                    ModuleError::Rejected(format!("report rate {requested} Hz is not offered"))
+                })?;
             let actual = live
                 .device
                 .set_report_rate(wanted)
@@ -917,6 +922,13 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
             let object = raw.as_object().ok_or_else(|| {
                 ModuleError::Rejected("effect value must be an object".to_owned())
             })?;
+            if object.is_empty() {
+                return Err(ModuleError::Rejected(
+                    "effect value must name at least one zone".to_owned(),
+                ));
+            }
+            // Validate every zone before writing any of them.
+            let mut planned: Vec<(u8, LedEffect)> = Vec::with_capacity(object.len());
             for (zone_id, zone_value) in object {
                 let zone = led
                     .zones
@@ -924,8 +936,11 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
                     .find(|state| state.zone.id() == *zone_id)
                     .ok_or_else(|| ModuleError::Rejected(format!("unknown zone {zone_id:?}")))?;
                 let effect = parse_effect(zone_value)?;
+                planned.push((zone.zone.index, effect));
+            }
+            for (index, effect) in &planned {
                 live.device
-                    .set_led_effect(zone.zone.index, &effect)
+                    .set_led_effect(*index, effect)
                     .map_err(|error| apply_error(error, "set lighting effect"))?;
             }
             let state = live

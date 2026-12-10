@@ -227,8 +227,9 @@ fn report_rate_get_set_maps_codes_and_reads_back() {
             reply(0, 0, 0, 1, &[9, 0, 1]),
         ),
         (request(0, 9, 1, 2, &[]), reply(0, 9, 1, 2, &[2])),
-        (request(0, 9, 2, 3, &[1]), reply(0, 9, 2, 3, &[])),
-        (request(0, 9, 1, 4, &[]), reply(0, 9, 1, 4, &[1])),
+        (request(0, 9, 0, 3, &[]), reply(0, 9, 0, 3, &[0x0f])),
+        (request(0, 9, 2, 4, &[1]), reply(0, 9, 2, 4, &[])),
+        (request(0, 9, 1, 5, &[]), reply(0, 9, 1, 5, &[1])),
     ]);
     let mut device = Device::at(fake, 0x00);
     assert_eq!(device.report_rate(), Ok(500));
@@ -245,10 +246,14 @@ fn led_effect_write_then_read_back() {
             request(0, 0, 0, 1, &[0x80, 0x70]),
             reply(0, 0, 0, 1, &[8, 0, 1]),
         ),
-        (request(0, 8, 3, 2, &params), reply(0, 8, 3, 2, &[])),
         (
-            request(0, 8, 0x0e, 3, &[0]),
-            reply(0, 8, 0x0e, 3, &[0, 1, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0]),
+            request(0, 8, 1, 2, &[0]),
+            reply(0, 8, 1, 2, &[0, 0, 1, 3, 1]),
+        ),
+        (request(0, 8, 3, 3, &params), reply(0, 8, 3, 3, &[])),
+        (
+            request(0, 8, 0x0e, 4, &[0]),
+            reply(0, 8, 0x0e, 4, &[0, 1, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0]),
         ),
     ]);
     let mut device = Device::at(fake, 0x00);

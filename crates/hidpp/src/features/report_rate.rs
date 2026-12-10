@@ -65,15 +65,25 @@ pub fn get<T: HidppTransport>(device: &mut Device<T>) -> Result<u16, HidppError>
     rate_for_code(*reply.first().ok_or(HidppError::Short)?).ok_or(HidppError::Short)
 }
 
+/// Convert supported-rate bit flags to Hz.
+///
+/// Bit `n` advertises the period `1 << n` ms (bit 0 = 1 ms, bit 1 = 2 ms,
+/// bit 2 = 4 ms, bit 3 = 8 ms), so the bit for a rate code is
+/// `code.trailing_zeros()`.
+fn rates_from_flags(flags: u8) -> Vec<u16> {
+    RATE_CODES
+        .iter()
+        .filter(|(code, _)| flags & (1u8 << code.trailing_zeros()) != 0)
+        .map(|(_, rate)| *rate)
+        .collect()
+}
+
 /// Read the supported-rate bit flags and convert them to Hz.
 ///
-/// A device that does not answer function 0 is not an error here: the caller
-/// falls back to its descriptor table. An empty list is therefore `Ok(vec![])`.
+/// A device that does not answer function 0 is not an error here: an empty
+/// list is `Ok(vec![])`, and no rates are invented for it.
 pub fn options<T: HidppTransport>(device: &mut Device<T>) -> Result<Vec<u16>, HidppError> {
     let id = active_feature(device)?;
-    if id == FEATURE_ID_8060 {
-        return Ok(RATE_CODES.iter().map(|(_, rate)| *rate).collect());
-    }
     let reply = match device.call(id, 0x00, &[]) {
         Ok(reply) => reply,
         Err(HidppError::Unsupported) => return Ok(Vec::new()),
@@ -81,17 +91,22 @@ pub fn options<T: HidppTransport>(device: &mut Device<T>) -> Result<Vec<u16>, Hi
         Err(error) => return Err(error),
     };
     let flags = *reply.first().ok_or(HidppError::Short)?;
-    Ok(RATE_CODES
-        .iter()
-        .filter(|(code, _)| flags & (1 << (*code - 1)) != 0)
-        .map(|(_, rate)| *rate)
-        .collect())
+    Ok(rates_from_flags(flags))
 }
 
-/// Set the closest exposed rate and return what the device reads back.
+/// Set the closest advertised rate and return what the device reads back.
+///
+/// Only rates the device advertised via function 0 may be written; with no
+/// advertised rates the request is [`HidppError::Unsupported`] and nothing is
+/// written.
 pub fn set<T: HidppTransport>(device: &mut Device<T>, hz: u16) -> Result<u16, HidppError> {
     let id = active_feature(device)?;
-    let rate = nearest_rate(hz);
+    let advertised = options(device)?;
+    let rate = advertised
+        .iter()
+        .copied()
+        .min_by_key(|rate| rate.abs_diff(hz))
+        .ok_or(HidppError::Unsupported)?;
     let code = code_for_rate(rate).ok_or(HidppError::Short)?;
     device.call(id, 0x02, &[code])?;
     // Function 0 has already been read by `options` when the descriptor was
@@ -124,12 +139,10 @@ mod tests {
 
     #[test]
     fn option_flags_map_to_frequencies() {
-        let flags = 0b0000_1011u8; // codes 1, 2, 4 -> 1000, 500, 250
-        let rates: Vec<u16> = RATE_CODES
-            .iter()
-            .filter(|(code, _)| flags & (1 << (*code - 1)) != 0)
-            .map(|(_, rate)| *rate)
-            .collect();
-        assert_eq!(rates, vec![1000, 500, 250]);
+        // Bit 0 = 1 ms, bit 1 = 2 ms, bit 2 = 4 ms, bit 3 = 8 ms.
+        assert_eq!(rates_from_flags(0b0000_0111), vec![1000, 500, 250]);
+        assert_eq!(rates_from_flags(0b0000_1011), vec![1000, 500, 125]);
+        assert_eq!(rates_from_flags(0b0000_1111), vec![1000, 500, 250, 125]);
+        assert_eq!(rates_from_flags(0b0000_0000), Vec::<u16>::new());
     }
 }
