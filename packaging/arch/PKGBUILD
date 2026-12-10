@@ -18,9 +18,14 @@ depends=(
   'libxrandr'
   'systemd-libs'
 )
-makedepends=('cargo' 'rust' 'pkgconf')
+makedepends=('cargo' 'rust' 'pkgconf' 'zstd')
 source=()
 sha256sums=()
+# makepkg enables -flto by default, which compiles the bundled C sources
+# (ring, zstd) into GCC LTO bitcode. The linkers cannot read those members
+# without the LTO plugin, which shows up as bogus undefined symbols
+# (ZSTD_decompressStream, ring_core_*__*). Disable LTO for this package.
+options=('!lto')
 
 build() {
   cd "$startdir"

@@ -88,6 +88,7 @@
             buildInputs = with pkgs; [
               udev
               openssl
+              zstd
               fontconfig
               freetype
               libxkbcommon
