@@ -50,6 +50,7 @@ def main():
         head = [p for p in head if os.path.basename(p) != "crt1.o"]
     tail_crt = crt[3:]  # crtendS, crtn (after user objects)
     out = ["-m", "elf_x86_64"] + head
+    ring_parts = []
     i = 0
     while i < len(args):
         arg = args[i]
@@ -60,12 +61,20 @@ def main():
             out += arg[4:].split(",")
             continue
         base = os.path.basename(arg)
-        if (base.endswith(".rlib") and base.startswith(("libzstd_sys-", "libring-"))) or (
+        if "ring" in arg.lower():
+            ring_parts.append("%d:%s" % (i - 1, base[:50]))
+        if arg == "-l" and i < len(args) and args[i].startswith("ring_core"):
+            out += ["--whole-archive", arg, args[i], "--no-whole-archive"]
+            i += 1
+        elif arg.startswith("-lring_core"):
+            out += ["--whole-archive", arg, "--no-whole-archive"]
+        elif (base.endswith(".rlib") and base.startswith(("libzstd_sys-", "libring-"))) or (
             base.startswith("libring_core_") and base.endswith(".a")
         ):
             out += ["--whole-archive", arg, "--no-whole-archive"]
         else:
             out.append(arg)
+    print("RSUMMARY:" + ";".join(ring_parts), file=sys.stderr)
     def print_file_name(name):
         found = subprocess.run(
             ["cc", "-print-file-name=" + name],
