@@ -58,7 +58,11 @@ def main():
         if arg in ("-m64", "-nodefaultlibs", "-lgcc_s") or arg.startswith("-fuse-ld=") or arg.startswith("-B/"):
             continue
         if arg.startswith("-Wl,"):
-            out += arg[4:].split(",")
+            # --gc-sections discards the cpu_intel section despite it being
+            # referenced (Arch ld.lld); linking without GC keeps it.
+            out += [p for p in arg[4:].split(",") if p != "--gc-sections"]
+            continue
+        if arg == "--gc-sections":
             continue
         if arg == "-L" and i < len(args):
             search_dirs.append(args[i])
@@ -97,20 +101,7 @@ def main():
                                 cwd=tmpdir, capture_output=True, check=False,
                             )
                             extracted = os.path.join(tmpdir, member)
-                            exists = os.path.exists(extracted)
-                            nmline = "-"
-                            if exists:
-                                probe = subprocess.run(
-                                    ["nm", extracted], capture_output=True, text=True, check=False
-                                ).stdout
-                                hits = [ln for ln in probe.splitlines() if "OPENSSL_cpuid_setup" in ln]
-                                nmline = hits[0][:110] if hits else "NONE"
-                            print(
-                                "WRAPEXT:member=%s exists=%s nm=%s"
-                                % (member, exists, nmline),
-                                file=sys.stderr,
-                            )
-                            if exists:
+                            if os.path.exists(extracted):
                                 out += ["--allow-multiple-definition", extracted]
     def print_file_name(name):
         found = subprocess.run(
@@ -133,7 +124,8 @@ def main():
     for directory in reversed(extra_dirs):
         out.insert(pos, "-L" + directory)
     out += ["--no-as-needed", "-lgcc", gcc_s, "-lc", "-lm",
-            "-lpthread", "-ldl", "-lutil", "-u", "ZSTD_decompressStream"]
+            "-lpthread", "-ldl", "-lutil", "-u", "ZSTD_decompressStream",
+            "-u", "ring_core_0_17_14__OPENSSL_cpuid_setup"]
     out += tail_crt
     os.execvp("ld.lld", ["ld.lld"] + out)
 
