@@ -771,7 +771,7 @@ Last verified: 2026-12-04, `cargo test --workspace --exclude charlotte-app`
 | Logitech module | implemented, unit-tested; 0 hardware verification (hidraw blocked) | `modules/logitech-hidpp`, `crates/hidpp` |
 | Wireframes | traced from product photos; noise cleanup in progress | `modules/*/wireframes`, `docs/WIREFRAMES.md` |
 | Packaging scripts (Linux tarball/AppImage, Windows zip/Inno) | done, smoke-tested with a stand-in binary | `packaging/` |
-| Tray, hotkeys, `--install-udev` | not started | `crates/platform` traits |
+| Tray, hotkeys, `--install-udev` | tray done in the app shell (Slint `SystemTrayIcon`, close-to-tray/start-minimized wired); hotkeys not started | `crates/app/src/tray.rs`, `crates/platform` traits |
 
 Known gaps:
 

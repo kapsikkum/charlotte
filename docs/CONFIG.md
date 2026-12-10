@@ -70,14 +70,30 @@ Application settings, all optional. Missing keys take the defaults shown above.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `poll_open_ms` | integer | `1000` | Poll interval while the window is open, milliseconds |
-| `poll_tray_ms` | integer | `5000` | Poll interval while only the tray is visible, milliseconds |
-| `start_minimized` | boolean | `true` | Start with the window hidden |
-| `close_to_tray` | boolean | `true` | Closing the window keeps the app running |
+| `poll_tray_ms` | integer | `5000` | Reload interval while the window is hidden in the tray, milliseconds (values below `250` are clamped) |
+| `start_minimized` | boolean | `true` | Start with the window hidden in the tray (ignored when no system tray is available) |
+| `close_to_tray` | boolean | `true` | Closing the window hides it to the tray and keeps the app running (ignored when no system tray is available) |
 | `check_module_updates` | boolean | `true` | Allow checking the module repository |
 | `module_auto_update` | boolean | `false` | Apply updates for already-installed modules automatically |
 
 Unknown keys under `[app]` are not preserved. Do not use `[app]` as an
 extension point.
+
+### Window and tray
+
+The app shows a system-tray icon (StatusNotifierItem on Linux/BSD,
+the shell tray on Windows, `NSStatusItem` on macOS) whose menu offers
+**Open Charlotte** and **Quit Charlotte**; activating the icon shows
+the window. While the window is hidden in the tray the worker reloads
+device state every `poll_tray_ms` so hotplug is picked up without
+opening the window.
+
+`start_minimized` and `close_to_tray` only take effect when a tray icon
+can be shown in the current session. When no tray is available (for
+example a headless session with no session bus), the window always
+starts visible and closing it quits the app, and the Settings screen
+says so instead of showing dead toggles. No global hotkeys are
+registered.
 
 ### `[profiles.ac]` and `[profiles.battery]`
 
