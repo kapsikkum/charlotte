@@ -1080,6 +1080,7 @@ mod tests {
             unit_id: Some(format!("UNIT-{id}")),
             transport: Transport::Usb,
             wireframe: None,
+            class: None,
             panels,
             settings: settings
                 .into_iter()
