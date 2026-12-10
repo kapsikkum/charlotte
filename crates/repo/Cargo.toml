@@ -14,6 +14,16 @@ tar = "0.4"
 toml = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+# Link the system zstd on Unix: zstd-sys probes pkg-config with statik(true)
+# but falls back to a dynamic link when no .a exists there (Arch ships only
+# libzstd.so), and dynamic libs land after the static group where ld.lld's
+# single-pass archive search can no longer miss ZSTD_* symbols. Non-Unix
+# keeps the bundled build (no pkg-config on Windows).
+[target.'cfg(unix)'.dependencies]
+zstd = { version = "0.13", features = ["pkg-config"] }
+
+[target.'cfg(not(unix))'.dependencies]
 zstd = "0.13"
 
 [dev-dependencies]

@@ -22,7 +22,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libudev-dev libfontconfig1-dev libfreetype-dev \
+            pkg-config libudev-dev libfontconfig1-dev libfreetype-dev libzstd-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - name: fmt
@@ -133,7 +133,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libudev-dev libfontconfig1-dev libfreetype-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
-            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev libzstd-dev \
             file zstd
       - name: build
         run: cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-keyboard -p razer-kraken -p razer-laptop
