@@ -51,7 +51,7 @@ jobs:
             pkg-config libudev-dev libfontconfig1-dev libfreetype-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
-            zstd
+            file zstd
       - name: build
         run: cargo build --release --locked --workspace
       - name: module binaries
@@ -61,17 +61,27 @@ jobs:
           cp target/release/razer-laptop modules/razer-laptop/bin/
           cp target/release/razer-keyboard modules/razer-keyboard/bin/
           cp target/release/razer-kraken modules/razer-kraken/bin/
+      - name: appimagetool (pinned, checksum-verified)
+        run: sudo bash packaging/linux/install-appimagetool.sh /usr/local/bin/appimagetool
       - name: package
+        env:
+          # Runners may not allow FUSE mounts; extract the AppImage instead.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           bash packaging/linux/package.sh \
             --bin target/release/charlotte \
             --out dist \
             --version "${{ needs.meta.outputs.version }}"
+      - name: verify artifacts
+        run: |
+          test -f "dist/Charlotte-${{ needs.meta.outputs.version }}-x86_64.AppImage"
+          (cd dist && sha256sum -c sha256sums.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: linux-dist
           path: |
             dist/*.tar.zst
+            dist/*.AppImage
             dist/sha256sums.txt
 
   flatpak:
@@ -158,7 +168,7 @@ jobs:
             Native, vendor-neutral configuration for Razer and Logitech
             peripherals. Device support ships as modules next to the binary.
 
-            - Linux x86_64: portable tarball and Flatpak bundle
+            - Linux x86_64: portable tarball, AppImage and Flatpak bundle
             - Windows x86_64: portable zip
 
             HID access needs the udev rule on Linux; see `docs/PERMISSIONS.md`.
