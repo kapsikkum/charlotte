@@ -145,9 +145,12 @@ def main():
             "-lpthread", "-ldl", "-lutil", "-u", "ZSTD_decompressStream",
             "-u", "ring_core_0_17_14__OPENSSL_cpuid_setup"]
     out += tail_crt
-    ver = subprocess.run(
-        ["ld.lld", "--version"], capture_output=True, text=True, check=False
-    ).stdout.strip().splitlines()
+    try:
+        ver = subprocess.run(
+            ["ld.bfd", "--version"], capture_output=True, text=True, check=False
+        ).stdout.strip().splitlines()
+    except OSError:
+        ver = []
     vis = "-"
     if extracted_objs:
         probe = subprocess.run(
@@ -161,7 +164,7 @@ def main():
         % (ver[0][:70] if ver else "?", idxs, vis, len(out)),
         file=sys.stderr,
     )
-    os.execvp("ld.lld", ["ld.lld"] + out)
+    os.execvp("ld.bfd", ["ld.bfd"] + out)
 
 
 if __name__ == "__main__":
