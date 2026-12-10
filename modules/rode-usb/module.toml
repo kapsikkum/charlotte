@@ -1,0 +1,7 @@
+id = "rode-usb"
+name = "RØDE USB"
+version = "0.1.0"
+abi = 1
+os = ["linux"]
+arch = ["x86_64"]
+entry = "module.py"
