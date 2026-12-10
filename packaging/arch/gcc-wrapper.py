@@ -63,6 +63,7 @@ def main():
         base = os.path.basename(arg)
         if base.startswith("libzstd_sys-") and base.endswith(".rlib"):
             out += ["--whole-archive", arg, "--no-whole-archive"]
+            print("WRAPWA:matched:%s" % base, file=sys.stderr)
         else:
             out.append(arg)
     def print_file_name(name):
