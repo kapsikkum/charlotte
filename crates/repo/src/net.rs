@@ -284,6 +284,14 @@ impl Transport for UreqTransport {
     fn get(&self, request: &HttpRequest) -> Result<HttpResponse, NetError> {
         let agent = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .provider(ureq::tls::TlsProvider::Rustls)
+                        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+                            rustls::crypto::ring::default_provider(),
+                        ))
+                        .build(),
+                )
                 .timeout_global(Some(request.timeout))
                 .max_redirects(0)
                 .http_status_as_error(false)
