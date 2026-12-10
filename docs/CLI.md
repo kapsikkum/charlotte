@@ -12,6 +12,8 @@ charlotte --dump [--json]
 charlotte --dump-vm                                 # headless view-model dump
 charlotte --set <module-id>/<device-id> <key>=<value>
 charlotte --probe [--path /dev/hidrawN] [--json] [--feature 0x1004]
+charlotte --repo-check <url> [--repo-pin <fingerprint>]
+charlotte --install-module <url> <module-id> [--repo-pin <fingerprint>]
 charlotte --permissions
 charlotte --install-udev [--dry-run]
 charlotte --help
@@ -29,6 +31,16 @@ charlotte --help
 | `--probe [--path <hidraw>] [--json] [--feature <hex>]` | Read-only HID++ 2.0 probe. Without `--path` it enumerates Logitech HID interfaces. No setting is ever written. |
 | `--permissions` | Lists Logitech/Razer hidraw nodes and whether this user can open them. Exit `3` if access is missing. |
 | `--install-udev [--dry-run]` | Installs `/etc/udev/rules.d/60-charlotte.rules` through polkit, or prints the `sudo` commands. `--dry-run` prints only the rule. |
+| `--repo-check <url> [--repo-pin <fingerprint>]` | Fetches and verifies a module repo index over HTTPS (10 s timeout, bounded body), prints the repo id, sequence, and modules, and caches the verified index for offline listing. Exit `2` on any network, signature, pinning, or rollback failure. |
+| `--install-module <url> <module-id> [--repo-pin <fingerprint>]` | Fetches and verifies the repo index, downloads the asset for this platform (mirrors allowed), verifies size/SHA-256/per-asset signature, and installs into the user module store. Existing installs are kept for rollback. |
+
+Repo URLs must be `https://`. For a repo that is not pinned yet (or whose
+signing keys changed), the command prints the signing key fingerprints
+(installing nothing) and exits `2`; confirm a fingerprint out of band
+and re-run with `--repo-pin <fingerprint>` to pin and retry. Pins live in
+`<config>/charlotte/pins.json`; the verified index, ETag, and last
+`sequence` per repo live in the user module store. See
+`docs/REPO-CLIENT.md`.
 | `--help`, `-h` | Prints the merged UI + CLI help surface. |
 
 ## Discovery flags
