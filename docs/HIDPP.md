@@ -298,8 +298,11 @@ otherwise the reply is `{"timeout":true}`.
   G502 X / G512 answers is not recorded in-tree.
 - Onboard profiles and macros **are** implemented (`0x8100`; see §3
   `0x8100` ONBOARD_PROFILES and `modules/logitech-hidpp/src/profiles.rs`).
-- `0x1b04` is read-only: `setCidReporting` is not implemented
-  (`crates/hidpp/src/features/controls.rs`).
+- `0x1b04` writes are implemented (`setCidReporting` with verified
+  read-back, `crates/hidpp/src/features/controls.rs`), but `buttons.map`
+  only becomes writable when a probed non-self target exists: on the
+  G502 X the feature is absent, and on the G512 no target exists, so it
+  stays read-only on both attached units.
 - No HID++ notification reading on the interrupt pipe. `events` polls battery
   at most once per 5 seconds as a fallback (`modules/logitech-hidpp/src/main.rs`);
   real notifications are not parsed.
