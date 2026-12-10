@@ -3,19 +3,21 @@
 
 Arch rustc links with ld.lld, which searches static archives single-pass.
 Native archives emitted by zstd-sys/ring-sys can sit before the rlibs that
-reference them, leaving ZSTD_*/ring_core_* undefined. Opening a
---start-group right after -Wl,-Bstatic (and closing it at the end of the
-command line) makes the linker rescan the archives until resolved.
+reference them, leaving ZSTD_*/ring_core_* undefined. (A --start-group
+inserted here does not survive Arch's gcc/collect2.) Instead, repeat the
+-Wl,-Bstatic .. -Wl,-Bdynamic segment once at the end of the command line:
+the second pass over the archives resolves whatever the first pass left
+undefined, which is exactly the rescan --start-group would have done.
 """
 import os
 import sys
 
 args = sys.argv[1:]
-out = []
-for arg in args:
-    out.append(arg)
-    if arg == "-Wl,-Bstatic":
-        out.append("-Wl,--start-group")
-out.append("-Wl,--end-group")
-print("WRAPARGS:start-group=%d end-group=%d nargs=%d" % (out.count("-Wl,--start-group"), out.count("-Wl,--end-group"), len(out)), file=sys.stderr)
+out = list(args)
+try:
+    start = args.index("-Wl,-Bstatic")
+    end = args.index("-Wl,-Bdynamic", start)
+    out += args[start:end]
+except ValueError:
+    pass
 os.execvp("cc", ["cc"] + out)
