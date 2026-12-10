@@ -43,10 +43,18 @@ pub struct View {
     pub scan_error: Option<String>,
     /// Read error per device index, if the module could not be read.
     pub read_errors: Vec<Option<String>>,
+    /// Persisted `[app]` toggles the settings screen shows and the window
+    /// behaviour decisions read. Mirrors `config.app`.
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    /// Whether a tray icon can be shown in this session. When false the
+    /// window must never hide (see `tray::close_action`).
+    pub tray_available: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
+        let app = charlotte_engine::config::AppSettings::default();
         Self {
             bundle: Bundle::build(Vec::new(), Vec::new()),
             config_path: PathBuf::from(charlotte_engine::config::FILE_NAME),
@@ -57,6 +65,9 @@ impl Default for View {
             blocked: Vec::new(),
             scan_error: None,
             read_errors: Vec::new(),
+            start_minimized: app.start_minimized,
+            close_to_tray: app.close_to_tray,
+            tray_available: false,
         }
     }
 }
@@ -335,10 +346,9 @@ impl State {
 
     /// Change one persisted application setting.
     ///
-    /// Reserved for the tray/update integration: the settings screen only
-    /// shows controls that actually change behaviour, so this is not exposed
-    /// in the UI yet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Exposed in the settings screen (window/tray toggles) through
+    /// `worker::Command::SetAppToggle`; unknown names are rejected without
+    /// writing, and a failed save is reported to the settings status line.
     pub fn set_app_toggle(&mut self, name: &str, value: bool) -> Result<(), String> {
         match name {
             "start_minimized" => self.config.app.start_minimized = value,
@@ -426,6 +436,9 @@ impl State {
             read_errors: (0..self.bundle.devices.len())
                 .map(|index| self.record_error(index))
                 .collect(),
+            start_minimized: self.config.app.start_minimized,
+            close_to_tray: self.config.app.close_to_tray,
+            tray_available: crate::tray::tray_available(),
         }
     }
 

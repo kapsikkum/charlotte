@@ -28,6 +28,9 @@ slint = { version = "1.19", default-features = false, features = [
     "renderer-software",
     "compat-1-2",
     "image-default-formats",
+    # SystemTrayIcon element: ksni/StatusNotifierItem on Linux/BSD,
+    # Shell_NotifyIconW on Windows, NSStatusItem on macOS.
+    "system-tray",
 ] }
 
 [build-dependencies]
