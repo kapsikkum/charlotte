@@ -71,11 +71,10 @@ def main():
             continue
         out.append(arg)
     # ring's C archive rides inside the libring rlib bundle, but Arch's
-    # ld.lld misses some bundled members (OPENSSL_cpuid_setup) even with
-    # the rlib whole-archived. Append the archive file itself at the end,
-    # whole-archive: members already pulled from the bundle would
-    # duplicate, so allow multiple definitions (first wins; copies are
-    # identical objects from the same build).
+    # ld.lld misses the cpu_intel member (OPENSSL_cpuid_setup) even when
+    # the rlib and the .a are whole-archived. Extract that member object
+    # and link it directly at the end; plain object files are always
+    # included. --allow-multiple-definition guards against the bundle copy.
     for directory in search_dirs:
         try:
             names = os.listdir(directory)
@@ -83,8 +82,23 @@ def main():
             continue
         for name in sorted(names):
             if name.startswith("libring_core_") and name.endswith(".a") and "__test" not in name:
-                out += ["--allow-multiple-definition", "--whole-archive",
-                        os.path.join(directory, name), "--no-whole-archive"]
+                archive = os.path.join(directory, name)
+                listing = subprocess.run(
+                    ["ar", "t", archive], capture_output=True, text=True, check=False
+                ).stdout
+                for member in listing.splitlines():
+                    if "cpu_intel" in member and member.endswith(".o"):
+                        tmpdir = subprocess.run(
+                            ["mktemp", "-d"], capture_output=True, text=True, check=False
+                        ).stdout.strip()
+                        if tmpdir:
+                            subprocess.run(
+                                ["ar", "x", archive, member],
+                                cwd=tmpdir, capture_output=True, check=False,
+                            )
+                            extracted = os.path.join(tmpdir, member)
+                            if os.path.exists(extracted):
+                                out += ["--allow-multiple-definition", extracted]
     def print_file_name(name):
         found = subprocess.run(
             ["cc", "-print-file-name=" + name],
