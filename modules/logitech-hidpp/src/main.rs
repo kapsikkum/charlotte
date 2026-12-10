@@ -5,8 +5,11 @@
 //! semantics are in `charlotte-hidpp`. Diagnostics go to stderr only.
 //!
 //! Settings are emitted only for features that answered during enumeration.
-//! Read-only values (`battery.*`, `device.*`, `buttons.*`) reject `apply` with
-//! `unsupported`; no setting is backed by a placeholder value.
+//! Read-only values (`battery.*`, `device.*`, `buttons.count`) reject
+//! `apply` with `unsupported`; no setting is backed by a placeholder value.
+//! `buttons.map` (the generic `0x1b04` control map) is writable only when
+//! the PID's remap write was verified on hardware and the probed table
+//! offers a real target; see `Caps::controls_writable`.
 
 mod macro_model;
 mod profiles;
@@ -24,7 +27,7 @@ use charlotte_device_core::{
 use charlotte_hid::{Filter, Handle};
 use charlotte_hidpp::descriptor::{self, DeviceClass, DeviceDescriptor};
 use charlotte_hidpp::features::battery::BatteryStatus;
-use charlotte_hidpp::features::controls::Control;
+use charlotte_hidpp::features::controls::{self, Control, Reporting};
 use charlotte_hidpp::features::dpi::DpiRange;
 use charlotte_hidpp::features::firmware;
 use charlotte_hidpp::features::lighting::{LedEffect, LedState, Rgb};
@@ -245,6 +248,12 @@ struct Caps {
     led: Option<LedState>,
     legacy_led: bool,
     controls: Option<Vec<Control>>,
+    /// True only when this PID's `0x1b04` remap write was verified on real
+    /// hardware (descriptor table) *and* the probed control table offers
+    /// at least one reprogrammable control with a non-self target. The
+    /// second condition keeps a table like the G512's (group masks all
+    /// zero: nothing to remap to) from presenting a dead editor.
+    controls_writable: bool,
     onboard: Option<profiles::Caps>,
 }
 
@@ -474,7 +483,7 @@ fn open_device(item: &Discovered) -> Result<Device<Handle>, HidppError> {
 
 fn probe(
     device: &mut Device<Handle>,
-    _table: Option<&DeviceDescriptor>,
+    table: Option<&DeviceDescriptor>,
     initial_battery: Option<BatteryStatus>,
 ) -> Caps {
     let name = device.name().ok();
@@ -500,6 +509,10 @@ fn probe(
     let led = device.led_effects().ok();
     let legacy_led = led.is_none() && device.legacy_led().ok().is_some();
     let controls = device.controls().ok();
+    let controls_writable = table.is_some_and(|entry| entry.remap_verified)
+        && controls
+            .as_ref()
+            .is_some_and(|table| controls::any_remappable(table));
     let onboard = profiles::probe(device);
 
     Caps {
@@ -512,6 +525,7 @@ fn probe(
         led,
         legacy_led,
         controls,
+        controls_writable,
         onboard,
     }
 }
@@ -684,10 +698,18 @@ fn build_settings(caps: &Caps, pid: u16) -> BTreeMap<String, SettingCaps> {
                 extra: Extra::new(),
             })
             .collect();
-        // The HID++ control map can be read but not written safely yet, so the
-        // shell shows it as a table instead of an editor.
-        map.extra
-            .insert("writable".to_owned(), JsonValue::Bool(false));
+        // Writable only where probing + the descriptor table proved a real
+        // remap target exists; otherwise the shell shows it as a table.
+        map.extra.insert(
+            "writable".to_owned(),
+            JsonValue::Bool(caps.controls_writable),
+        );
+        if caps.controls_writable {
+            map.extra.insert(
+                "action_format".to_owned(),
+                json!("0x<task id> of the target action, or default"),
+            );
+        }
         settings.insert("buttons.map".to_owned(), map);
     }
     if let Some(onboard) = &caps.onboard {
@@ -834,9 +856,13 @@ fn read_entry(entry: &mut Entry) -> Result<Snapshot, ModuleError> {
             "buttons.count".to_owned(),
             Value::Int(controls.len() as i64),
         );
+        let reportings: Vec<Option<Reporting>> = controls
+            .iter()
+            .map(|control| live.device.control_reporting(control.control_id).ok())
+            .collect();
         state.insert(
             "buttons.map".to_owned(),
-            Value::Other(controls_json(&controls)),
+            Value::Other(controls_json(&controls, &reportings)),
         );
     }
 
@@ -872,7 +898,10 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
     if !entry.info.settings.contains_key(key) {
         return Err(ModuleError::Unsupported(format!("unknown setting {key:?}")));
     }
-    if key.starts_with("battery.") || key.starts_with("device.") || key.starts_with("buttons.") {
+    if key.starts_with("battery.")
+        || key.starts_with("device.")
+        || (key.starts_with("buttons.") && key != "buttons.map")
+    {
         return Err(ModuleError::Unsupported(format!("{key} is read-only")));
     }
 
@@ -983,6 +1012,18 @@ fn apply_entry(entry: &mut Entry, key: &str, value: &Value) -> Result<Value, Mod
                 .led_effects()
                 .map_err(|error| apply_error(error, "read lighting effect"))?;
             Ok(Value::Other(led_json(&state)))
+        }
+        "buttons.map" => {
+            if !caps.controls_writable {
+                return Err(ModuleError::Unsupported(
+                    "buttons.map is read-only on this device".to_owned(),
+                ));
+            }
+            let controls = caps.controls.as_ref().ok_or_else(|| {
+                ModuleError::Unsupported("button controls are not available".to_owned())
+            })?;
+            let raw = serde_json::to_value(value).unwrap_or(JsonValue::Null);
+            apply_buttons_map(&mut live.device, controls, &raw)
         }
         profiles::BUTTONS_KEY | profiles::MACROS_KEY => {
             let onboard = caps.onboard.as_ref().ok_or_else(|| {
@@ -1095,21 +1136,277 @@ fn effect_json(effect: &LedEffect) -> JsonValue {
     })
 }
 
-fn controls_json(controls: &[Control]) -> JsonValue {
+/// Serialise the control table with each control's *effective* action:
+/// `task` is the default task of the control it is currently mapped to
+/// (`mapped_to`, itself when unmapped), `default_task` its own default.
+/// A control whose reporting state could not be read shows as unmapped.
+fn controls_json(controls: &[Control], reportings: &[Option<Reporting>]) -> JsonValue {
     JsonValue::Array(
         controls
             .iter()
-            .map(|control| {
+            .enumerate()
+            .map(|(position, control)| {
+                let mapped_to = reportings
+                    .get(position)
+                    .copied()
+                    .flatten()
+                    .map(|reporting| reporting.effective_mapped_to())
+                    .unwrap_or(control.control_id);
+                let task = controls
+                    .iter()
+                    .find(|candidate| candidate.control_id == mapped_to)
+                    .map(|candidate| candidate.task_id)
+                    .unwrap_or(control.task_id);
                 json!({
                     "id": format!("c{}", control.index),
                     "index": control.index,
                     "control": control.control_id,
-                    "task": control.task_id,
+                    "mapped_to": mapped_to,
+                    "task": task,
+                    "default_task": control.task_id,
                     "flags": control.flags,
                 })
             })
             .collect(),
     )
+}
+
+/// Parse a `buttons.map` apply value into validated `(control_id,
+/// target_control_id)` pairs.
+///
+/// Accepted shapes: an object `{"c3": "0x0056"}` (what the app sends; the
+/// action is the target action's task id as shown in the state, or
+/// `"default"`), or the array form of [`controls_json`] fed back. A numeric
+/// action is read as a task id first, then as a control id. Every entry is
+/// validated against the probed table — reprogrammable flag and group-mask
+/// targets — before the caller writes anything.
+fn parse_buttons_map(
+    raw: &JsonValue,
+    controls: &[Control],
+) -> Result<BTreeMap<u16, u16>, ModuleError> {
+    let rejected = |message: String| ModuleError::Rejected(message);
+    let mut planned: BTreeMap<u16, u16> = BTreeMap::new();
+
+    fn plan_one(
+        planned: &mut BTreeMap<u16, u16>,
+        controls: &[Control],
+        cid: u16,
+        action: &JsonValue,
+    ) -> Result<(), ModuleError> {
+        let rejected = |message: String| ModuleError::Rejected(message);
+        let source = controls
+            .iter()
+            .find(|control| control.control_id == cid)
+            .ok_or_else(|| rejected(format!("unknown button control {cid:#06x}")))?;
+        let target = resolve_button_action(action, cid, controls)?;
+        // Restoring a control to its own action is always allowed through
+        // (it is a no-op unless the control was somehow mapped elsewhere);
+        // the app merges the full current map into every edit, so
+        // unchanged entries for non-reprogrammable controls must not fail
+        // the whole apply. Real changes are checked again in `set_mapped`.
+        if target != cid && source.flags & controls::FLAG_REPROGRAMMABLE == 0 {
+            return Err(rejected(format!("button {cid:#06x} is not reprogrammable")));
+        }
+        if !controls::remappable_targets(controls, cid).contains(&target) {
+            return Err(rejected(format!(
+                "action {target:#06x} is not available for button {cid:#06x}"
+            )));
+        }
+        planned.insert(cid, target);
+        Ok(())
+    }
+
+    match raw {
+        JsonValue::Object(map) => {
+            for (id, action) in map {
+                let cid = button_cid(id, controls)?;
+                plan_one(&mut planned, controls, cid, action)?;
+            }
+        }
+        JsonValue::Array(items) => {
+            for item in items {
+                let object = item
+                    .as_object()
+                    .ok_or_else(|| rejected("buttons.map entries must be objects".to_owned()))?;
+                let cid = match object.get("id").and_then(JsonValue::as_str) {
+                    Some(id) => button_cid(id, controls)?,
+                    None => {
+                        let index = object
+                            .get("index")
+                            .and_then(JsonValue::as_u64)
+                            .ok_or_else(|| rejected("buttons.map entry needs an id".to_owned()))?;
+                        controls
+                            .iter()
+                            .find(|control| u64::from(control.index) == index)
+                            .map(|control| control.control_id)
+                            .ok_or_else(|| rejected(format!("unknown button index {index}")))?
+                    }
+                };
+                let action = object
+                    .get("mapped_to")
+                    .filter(|_| object.get("task").is_none())
+                    .or_else(|| object.get("task"))
+                    .or_else(|| object.get("mapped_to"))
+                    .ok_or_else(|| rejected("buttons.map entry needs a task".to_owned()))?;
+                // A bare `mapped_to` number names a control id directly;
+                // anything else goes through the task-id vocabulary.
+                if object.get("task").is_none()
+                    && let Some(target) = action.as_u64().and_then(|v| u16::try_from(v).ok())
+                {
+                    let source = controls
+                        .iter()
+                        .find(|control| control.control_id == cid)
+                        .expect("cid resolved above");
+                    if target != cid && source.flags & controls::FLAG_REPROGRAMMABLE == 0 {
+                        return Err(rejected(format!("button {cid:#06x} is not reprogrammable")));
+                    }
+                    if !controls::remappable_targets(controls, cid).contains(&target) {
+                        return Err(rejected(format!(
+                            "action {target:#06x} is not available for button {cid:#06x}"
+                        )));
+                    }
+                    planned.insert(cid, target);
+                } else {
+                    plan_one(&mut planned, controls, cid, action)?;
+                }
+            }
+        }
+        _ => {
+            return Err(rejected(
+                "buttons.map value must be an object of button id to action".to_owned(),
+            ));
+        }
+    }
+    if planned.is_empty() {
+        return Err(rejected("buttons.map value names no buttons".to_owned()));
+    }
+    Ok(planned)
+}
+
+fn button_cid(id: &str, controls: &[Control]) -> Result<u16, ModuleError> {
+    let index: usize = id
+        .strip_prefix('c')
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| ModuleError::Rejected(format!("unknown button id {id:?}")))?;
+    controls
+        .iter()
+        .find(|control| usize::from(control.index) == index)
+        .map(|control| control.control_id)
+        .ok_or_else(|| ModuleError::Rejected(format!("unknown button id {id:?}")))
+}
+
+/// Resolve one action value to a target control id. Strings are `"default"`
+/// (the button's own action), a `0x…` hex task id, or a decimal task id —
+/// the vocabulary the state display shows. Numbers are task ids, falling
+/// back to control ids when no control carries that task.
+fn resolve_button_action(
+    action: &JsonValue,
+    source_cid: u16,
+    controls: &[Control],
+) -> Result<u16, ModuleError> {
+    let rejected = |message: String| ModuleError::Rejected(message);
+    let value: u32 = match action {
+        JsonValue::String(text) => {
+            let text = text.trim();
+            if text == "default" || text == "self" {
+                return Ok(source_cid);
+            }
+            let parsed = text
+                .strip_prefix("0x")
+                .or_else(|| text.strip_prefix("0X"))
+                .map(|hex| u32::from_str_radix(hex, 16))
+                .unwrap_or_else(|| text.parse::<u32>());
+            parsed.map_err(|_| rejected(format!("bad button action {text:?}")))?
+        }
+        JsonValue::Number(number) => u32::try_from(number.as_u64().unwrap_or(u64::MAX))
+            .map_err(|_| rejected("button action is out of range".to_owned()))?,
+        _ => {
+            return Err(rejected(
+                "button action must be a string or number".to_owned(),
+            ));
+        }
+    };
+    let wanted =
+        u16::try_from(value).map_err(|_| rejected("button action is out of range".to_owned()))?;
+
+    let by_task: Vec<u16> = controls
+        .iter()
+        .filter(|control| control.task_id == wanted)
+        .map(|control| control.control_id)
+        .collect();
+    match by_task.len() {
+        1 => return Ok(by_task[0]),
+        0 => {}
+        _ => {
+            return Err(rejected(format!(
+                "button action {wanted:#06x} is ambiguous on this device"
+            )));
+        }
+    }
+    if controls.iter().any(|control| control.control_id == wanted) {
+        return Ok(wanted);
+    }
+    Err(rejected(format!("unknown button action {wanted:#06x}")))
+}
+
+/// Apply a validated `buttons.map` value: write only the buttons whose
+/// effective mapping changes, verify each by read-back (inside
+/// `controls::set_mapped`), and roll earlier writes back if a later one
+/// fails. Returns the full map read back from the device.
+fn apply_buttons_map<T: charlotte_hidpp::HidppTransport>(
+    device: &mut Device<T>,
+    controls: &[Control],
+    raw: &JsonValue,
+) -> Result<Value, ModuleError> {
+    let planned = parse_buttons_map(raw, controls)?;
+
+    let mut reportings: Vec<Option<Reporting>> = Vec::with_capacity(controls.len());
+    for control in controls {
+        reportings.push(device.control_reporting(control.control_id).ok());
+    }
+    if reportings.iter().any(Option::is_none) {
+        return Err(ModuleError::Busy(
+            "could not read the current button mapping".to_owned(),
+        ));
+    }
+
+    let mut writes: Vec<(u16, u16, u16)> = Vec::new(); // (cid, target, previous)
+    for (cid, target) in &planned {
+        let current = reportings
+            .iter()
+            .flatten()
+            .find(|reporting| reporting.control_id == *cid)
+            .expect("every control was read above");
+        let previous = current.effective_mapped_to();
+        if previous != *target {
+            writes.push((*cid, *target, previous));
+        }
+    }
+
+    let mut applied: Vec<(u16, u16)> = Vec::new(); // (cid, previous)
+    for (cid, target, previous) in &writes {
+        match controls::set_mapped(device, controls, *cid, *target) {
+            Ok(_) => applied.push((*cid, *previous)),
+            Err(error) => {
+                for (done_cid, done_previous) in applied.iter().rev() {
+                    if let Err(rollback) =
+                        controls::set_mapped(device, controls, *done_cid, *done_previous)
+                    {
+                        eprintln!(
+                            "logitech-hidpp: rollback of button {done_cid:#06x} failed: {rollback}"
+                        );
+                    }
+                }
+                return Err(apply_error(error, "remap button"));
+            }
+        }
+    }
+
+    let after: Vec<Option<Reporting>> = controls
+        .iter()
+        .map(|control| device.control_reporting(control.control_id).ok())
+        .collect();
+    Ok(Value::Other(controls_json(controls, &after)))
 }
 
 #[cfg(test)]
@@ -1202,5 +1499,100 @@ mod tests {
             apply_entry(&mut entry, "device.firmware", &Value::from("x")),
             Err(ModuleError::Unsupported(_))
         ));
+    }
+
+    fn fake_controls() -> Vec<Control> {
+        let mk = |index, cid, task, flags, group, group_mask| Control {
+            index,
+            control_id: cid,
+            task_id: task,
+            flags,
+            position: 0,
+            group,
+            group_mask,
+        };
+        use charlotte_hidpp::features::controls::{FLAG_MOUSE, FLAG_REPROGRAMMABLE};
+        vec![
+            mk(0, 0x53, 0x53, FLAG_REPROGRAMMABLE | FLAG_MOUSE, 1, 0b110),
+            mk(1, 0x56, 0x56, FLAG_REPROGRAMMABLE | FLAG_MOUSE, 2, 0),
+            mk(2, 0x57, 0x57, FLAG_MOUSE, 3, 0),
+        ]
+    }
+
+    #[test]
+    fn buttons_map_object_form_resolves_task_ids_and_default() {
+        let controls = fake_controls();
+        let planned = parse_buttons_map(&json!({"c0": "0x0056"}), &controls).unwrap();
+        assert_eq!(planned, BTreeMap::from([(0x53, 0x56)]));
+        let planned = parse_buttons_map(&json!({"c0": "default"}), &controls).unwrap();
+        assert_eq!(planned, BTreeMap::from([(0x53, 0x53)]));
+    }
+
+    #[test]
+    fn buttons_map_rejects_unavailable_and_unknown_actions() {
+        let controls = fake_controls();
+        // 0x56 has an empty group mask: only itself is a valid target.
+        assert!(parse_buttons_map(&json!({"c1": "0x0057"}), &controls).is_err());
+        // 0x57 is not reprogrammable.
+        assert!(parse_buttons_map(&json!({"c2": "0x0053"}), &controls).is_err());
+        // Unknown task/control and unknown button id.
+        assert!(parse_buttons_map(&json!({"c0": "0x9999"}), &controls).is_err());
+        assert!(parse_buttons_map(&json!({"c9": "0x0056"}), &controls).is_err());
+        assert!(parse_buttons_map(&json!({}), &controls).is_err());
+    }
+
+    #[test]
+    fn buttons_map_array_form_round_trips_state() {
+        let controls = fake_controls();
+        let state = controls_json(&controls, &[None, None, None]);
+        let planned = parse_buttons_map(&state, &controls).unwrap();
+        assert_eq!(
+            planned,
+            BTreeMap::from([(0x53, 0x53), (0x56, 0x56), (0x57, 0x57)])
+        );
+    }
+
+    #[test]
+    fn buttons_map_caps_follow_the_verified_writable_flag() {
+        let mut caps = Caps {
+            controls: Some(fake_controls()),
+            ..Caps::default()
+        };
+        let settings = build_settings(&caps, 0xc33c);
+        let map = &settings["buttons.map"];
+        assert_eq!(map.extra.get("writable"), Some(&JsonValue::Bool(false)));
+        assert!(map.extra.get("action_format").is_none());
+
+        caps.controls_writable = true;
+        let settings = build_settings(&caps, 0xc33c);
+        let map = &settings["buttons.map"];
+        assert_eq!(map.extra.get("writable"), Some(&JsonValue::Bool(true)));
+        assert!(map.extra.get("action_format").is_some());
+    }
+
+    #[test]
+    fn controls_json_shows_effective_task_and_default() {
+        let controls = fake_controls();
+        let reportings = vec![
+            Some(Reporting {
+                control_id: 0x53,
+                flags: 0,
+                mapped_to: 0x56,
+            }),
+            Some(Reporting {
+                control_id: 0x56,
+                flags: 0,
+                mapped_to: 0,
+            }),
+            None,
+        ];
+        let value = controls_json(&controls, &reportings);
+        let first = &value[0];
+        assert_eq!(first["mapped_to"], 0x56);
+        assert_eq!(first["task"], 0x56);
+        assert_eq!(first["default_task"], 0x53);
+        // Unreadable reporting state falls back to the default action.
+        assert_eq!(value[2]["mapped_to"], 0x57);
+        assert_eq!(value[2]["task"], 0x57);
     }
 }
