@@ -50,7 +50,7 @@ def main():
         head = [p for p in head if os.path.basename(p) != "crt1.o"]
     tail_crt = crt[3:]  # crtendS, crtn (after user objects)
     out = ["-m", "elf_x86_64"] + head
-    ring_parts = []
+    search_dirs = []
     i = 0
     while i < len(args):
         arg = args[i]
@@ -60,21 +60,29 @@ def main():
         if arg.startswith("-Wl,"):
             out += arg[4:].split(",")
             continue
-        base = os.path.basename(arg)
-        if "ring" in arg.lower():
-            ring_parts.append("%d:%s" % (i - 1, base[:50]))
-        if arg == "-l" and i < len(args) and args[i].startswith("ring_core"):
-            out += ["--whole-archive", arg, args[i], "--no-whole-archive"]
+        if arg == "-L" and i < len(args):
+            search_dirs.append(args[i])
+            out += [arg, args[i]]
             i += 1
-        elif arg.startswith("-lring_core"):
-            out += ["--whole-archive", arg, "--no-whole-archive"]
-        elif (base.endswith(".rlib") and base.startswith(("libzstd_sys-", "libring-"))) or (
-            base.startswith("libring_core_") and base.endswith(".a")
-        ):
-            out += ["--whole-archive", arg, "--no-whole-archive"]
-        else:
+            continue
+        if arg.startswith("-L"):
+            search_dirs.append(arg[2:])
             out.append(arg)
-    print("RSUMMARY:" + ";".join(ring_parts), file=sys.stderr)
+            continue
+        out.append(arg)
+    # ring's C archive rides inside the libring rlib bundle, but Arch's
+    # ld.lld still misses some members (OPENSSL_cpuid_setup) even with the
+    # rlib whole-archived. Appending the archive file itself (plain, not
+    # whole-archive) at the end pulls only still-undefined members, so no
+    # duplicate definitions arise from the bundled copies.
+    for directory in search_dirs:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in sorted(names):
+            if name.startswith("libring_core_") and name.endswith(".a") and "__test" not in name:
+                out.append(os.path.join(directory, name))
     def print_file_name(name):
         found = subprocess.run(
             ["cc", "-print-file-name=" + name],
