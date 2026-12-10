@@ -167,7 +167,7 @@ Get-FileHash -Algorithm SHA256 dist\charlotte-0.1.0-windows-x86_64.zip
 
 ## Not implemented here
 
-- MSI, Flatpak, distro `.deb`/`.rpm`, auto-update feeds.
+- MSI, distro `.deb`/`.rpm`, auto-update feeds.
 - `charlotte --install-udev`: the CLI does not have the flag yet, so the
   artifacts only ship the rule file and README instructions.
 - AppImage signing, AppStream metadata and linuxdeploy-based dependency
@@ -175,3 +175,24 @@ Get-FileHash -Algorithm SHA256 dist\charlotte-0.1.0-windows-x86_64.zip
 - The CI import-table assertion (`dumpbin /dependents` shows only system DLLs)
   and the `-C target-feature=+crt-static` build itself; the scripts start after
   the binary exists.
+
+## Flatpak (local build)
+
+`flatpak/org.charlotte.Charlotte.yml` builds all modules plus the audio tools
+(`pipewire`, `wpctl`, `amixer`) the runtime lacks. Build and install per user:
+
+```sh
+flatpak install --user flathub org.freedesktop.Sdk//25.08 \
+  org.freedesktop.Sdk.Extension.rust-stable//25.08 org.flatpak.Builder
+flatpak run org.flatpak.Builder --user --install --force-clean \
+  build-dir packaging/flatpak/org.charlotte.Charlotte.yml
+```
+
+Notes: the build needs network (cargo crates, WirePlumber's bundled Lua), so it is
+not Flathub-ready. The sandbox gets `--device=all` (hidraw, /dev/snd) and the
+user's `pipewire-0` socket only. The host udev rule is still required
+(`docs/PERMISSIONS.md`). Config and data live in `~/.var/app/org.charlotte.Charlotte`,
+separate from a native install. The EQ runs as a `pipewire` process inside the
+sandbox, so an EQ started by a native Charlotte cannot be stopped from the
+Flatpak (separate process namespaces). Keep the bundled PipeWire at least as
+new as the host's: older `pw-dump` emits invalid JSON against a newer server.

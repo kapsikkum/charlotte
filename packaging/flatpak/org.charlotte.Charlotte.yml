@@ -1,44 +1,167 @@
 app-id: org.charlotte.Charlotte
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: charlotte
 finish-args:
+  # hidraw (and /dev/snd for the headset mixer). The udev `uaccess` rule is a
+  # host concern: see docs/PERMISSIONS.md.
   - --device=all
   - --share=ipc
-  - --share=network
   - --socket=wayland
   - --socket=fallback-x11
-  - --filesystem=xdg-config/charlotte:create
-  - --filesystem=xdg-data/charlotte:create
+  # Audio module: talk to the user's PipeWire, nothing else on the host.
+  - --filesystem=xdg-run/pipewire-0
+  # Config, history and module data live in the app's own sandbox dirs
+  # (~/.var/app/org.charlotte.Charlotte), so no host filesystem access.
 build-options:
-  append-path: /run/build/charlotte/cargo/bin
+  append-path: /usr/lib/sdk/rust-stable/bin
   env:
     CARGO_HOME: /run/build/charlotte/cargo
-    RUSTUP_HOME: /run/build/charlotte/rustup
   build-args:
+    # Local build only: cargo fetches crates. Not suitable for Flathub as is.
     - --share=network
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - /share/man
+  - /share/doc
+  - /share/alsa/*.md
+  - /lib/udev
+  - /lib/systemd
 modules:
+  # Audio module tools the runtime lacks. The sandbox only gets the user's
+  # PipeWire socket; no flatpak-spawn --host, so these run inside the sandbox.
+  #
+  # Needed for the `pipewire` daemon binary (the EQ runs as `pipewire -c
+  # <conf>`) and the filter-chain module, which the runtime does not ship.
+  # Newer than the runtime's 1.4.9 on purpose: 1.4.9's `pw-dump` emits invalid
+  # JSON against a 1.6 server (unknown param types), and a newer client works
+  # against older servers. Bump this when the host's PipeWire moves on.
+  - name: pipewire
+    buildsystem: meson
+    config-opts:
+      - -Dtests=disabled
+      - -Dexamples=disabled
+      - -Dman=disabled
+      - -Ddocs=disabled
+      - -Dlibsystemd=disabled
+      - -Dlogind=disabled
+      - -Dsystemd-system-service=disabled
+      - -Dsystemd-user-service=disabled
+      - -Dsession-managers=[]
+      - -Dpipewire-alsa=disabled
+      - -Dpipewire-jack=disabled
+      - -Djack=disabled
+      - -Dpipewire-v4l2=disabled
+      - -Dv4l2=disabled
+      - -Dgstreamer=disabled
+      - -Dbluez5=disabled
+      - -Dlibcamera=disabled
+      - -Dlibusb=disabled
+      - -Dlibpulse=disabled
+      - -Dsdl2=disabled
+      - -Davahi=disabled
+      - -Dvulkan=disabled
+      - -Dsndfile=disabled
+      - -Dffmpeg=disabled
+      - -Dlv2=disabled
+      - -Dx11=disabled
+      - -Dx11-xfixes=disabled
+      - -Droc=disabled
+      - -Dlibmysofa=disabled
+      - -Dreadline=disabled
+      - -Dflatpak=disabled
+      - -Dselinux=disabled
+      - -Dsnap=disabled
+      - -Dtest=disabled
+      - -Dudevrulesdir=/app/lib/udev/rules.d
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.6.12/pipewire-1.6.12.tar.gz
+        sha256: 73dd5d5c7e67993d33de0930df5189bd5cb8883d8e3c81ab7866b1370f029eb3
+
+  # Only `wpctl` is used (volume and default-sink queries/changes). The
+  # WirePlumber daemon itself is not run in the sandbox.
+  - name: wireplumber
+    buildsystem: meson
+    build-options:
+      build-args:
+        - --share=network # meson wrap fetches the bundled Lua
+    config-opts:
+      - -Dsystem-lua=false
+      - -Dintrospection=disabled
+      - -Ddoc=disabled
+      - -Dtests=false
+      - -Dsystemd=disabled
+      - -Dsystemd-user-service=false
+      - -Dsystemd-system-service=false
+      - -Delogind=disabled
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/pipewire/wireplumber/-/archive/0.5.12/wireplumber-0.5.12.tar.gz
+        sha256: 0ce5cd48087bc5b559d7e1a947e9e0adb2a9b6f1dabd984af801f30fbba5e19c
+
+  # Only `amixer` is used (headset mic gain and sidetone live in the USB
+  # audio mixer). It needs /dev/snd, covered by --device=all.
+  - name: alsa-utils
+    config-opts:
+      - --disable-alsamixer
+      - --disable-nls
+      - --disable-xmlto
+      - --disable-bat
+      - --disable-alsaconf
+      - --disable-rst2man
+      - --disable-alsaloop
+      - --with-udev-rules-dir=/app/lib/udev/rules.d
+      - --with-systemdsystemunitdir=/app/lib/systemd/system
+    sources:
+      - type: archive
+        url: https://www.alsa-project.org/files/pub/utils/alsa-utils-1.2.14.tar.bz2
+        sha256: 0794c74d33fed943e7c50609c13089e409312b6c403d6ae8984fc429c0960741
+
   - name: charlotte
     buildsystem: simple
     build-commands:
-      # The SDK for this runtime ships Rust 1.89; Slint 1.19 needs >= 1.95.
-      # Pin the toolchain rather than tracking the SDK extension.
-      - |
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
-        sh rustup-init.sh -y --profile minimal --default-toolchain 1.99.1 --no-modify-path
-        cargo --version
-      - cargo build --release --locked -p charlotte-app -p logitech-hidpp -p razer-laptop
-      - install -Dm755 target/release/logitech-hidpp modules/logitech-hidpp/bin/logitech-hidpp
-      - install -Dm755 target/release/razer-laptop modules/razer-laptop/bin/razer-laptop
+      - cargo --version
+      - >-
+        cargo build --release --locked
+        -p charlotte-app -p logitech-hidpp -p razer-laptop
+        -p razer-keyboard -p razer-kraken
       - install -Dm755 packaging/flatpak/charlotte-wrapper.sh /app/bin/charlotte
       - install -Dm755 target/release/charlotte /app/libexec/charlotte
+      # Modules: manifest + entry point (+ wireframes) under one module dir each.
+      - |
+        set -e
+        for m in logitech-hidpp razer-laptop razer-keyboard razer-kraken; do
+          install -Dm644 modules/$m/module.toml /app/lib/charlotte/modules/$m/module.toml
+          install -Dm755 target/release/$m /app/lib/charlotte/modules/$m/bin/$m
+          if [ -d modules/$m/wireframes ]; then
+            cp -r modules/$m/wireframes /app/lib/charlotte/modules/$m/wireframes
+          fi
+        done
+        install -Dm644 modules/audio-pipewire/module.toml /app/lib/charlotte/modules/audio-pipewire/module.toml
+        install -Dm755 modules/audio-pipewire/module.py /app/lib/charlotte/modules/audio-pipewire/module.py
+        # rode-usb: Python module (tests excluded), reads the RØDE's ALSA mixer.
+        install -Dm644 modules/rode-usb/module.toml /app/lib/charlotte/modules/rode-usb/module.toml
+        install -Dm755 modules/rode-usb/module.py /app/lib/charlotte/modules/rode-usb/module.py
       - install -Dm644 packaging/linux/charlotte.desktop /app/share/applications/org.charlotte.Charlotte.desktop
       - sed -i 's/^Icon=charlotte$/Icon=org.charlotte.Charlotte/' /app/share/applications/org.charlotte.Charlotte.desktop
       - install -Dm644 design/logo.svg /app/share/icons/hicolor/scalable/apps/org.charlotte.Charlotte.svg
+      # Raster sizes too: some launchers (KDE search) and the AppStream icon
+      # cache want PNGs, not just the scalable SVG.
+      - |
+        set -e
+        for s in 48 64 128 256; do
+          mkdir -p /app/share/icons/hicolor/${s}x${s}/apps
+          rsvg-convert -w $s -h $s design/logo.svg \
+            -o /app/share/icons/hicolor/${s}x${s}/apps/org.charlotte.Charlotte.png
+        done
+      - install -Dm644 packaging/flatpak/org.charlotte.Charlotte.metainfo.xml /app/share/metainfo/org.charlotte.Charlotte.metainfo.xml
       - install -Dm644 packaging/linux/60-charlotte.rules /app/share/charlotte/60-charlotte.rules
-      - mkdir -p /app/lib/charlotte/modules
-      - cp -r modules/logitech-hidpp modules/razer-laptop /app/lib/charlotte/modules/
     sources:
       - type: dir
         path: ../..

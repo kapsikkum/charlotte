@@ -6,21 +6,24 @@
 
 import { ScrollView } from "std-widgets.slint";
 
-export global Palette {
-    in-out property <color> bg: #16181C;
-    in-out property <color> bg1: #1B1E23;
-    in-out property <color> panel: #1B1E23;
-    in-out property <color> bg2: #20242A;
-    in-out property <color> bg3: #252A31;
-    in-out property <color> line: #292E36;
-    in-out property <color> line2: #343A44;
-    in-out property <color> text: #E7EAEE;
-    in-out property <color> muted: #9098A3;
-    in-out property <color> dim: #6B7480;
-    in-out property <color> accent: #D9A441;
-    in-out property <color> accent-hi: #F6D27A;
-    in-out property <color> danger: #E5484D;
-    in-out property <color> ok: #7FB069;
+import { Palette } from "palette.slint";
+import { ActionPicker, MacroEditor, Editors, MacroEd, PickerState, UiChoice, UiStep } from "editors.slint";
+export { Palette, Editors, MacroEd, PickerState, UiChoice, UiStep }
+
+// Numbers typed into a slider's value field are parsed and range-checked by the
+// host (src/model.rs `parse_slider_entry`), so the rules live in one place.
+// True while the user is mid-gesture in a setting (dragging a slider or typing
+// in a field); the host pauses live refresh then so it never fights the user.
+export global Activity {
+    in-out property <bool> dragging;
+    in-out property <bool> typing;
+}
+
+export global SliderEntry {
+    // "" when `text` is a valid value for min..=max, else a short message.
+    pure callback problem(string, int, int, string) -> string;
+    // The parsed value; only meaningful when `problem` returned "".
+    pure callback number(string, int, int, string) -> int;
 }
 
 export struct UiStageDevice {
@@ -52,7 +55,9 @@ export struct UiPanel {
 export struct UiBlock {
     panel: int,
     // 0 chips, 1 slider, 2 matrix, 3 zones, 4 readout, 5 toggle,
-    // 6 colour, 7 action
+    // 6 colour, 7 action, 8 text entry (id in opt0, Enter commits `id=text`),
+    // 9 action picker (id in opt0, value is the current action's name),
+    // 10 macro slot (id in opt0, value is a one-line summary)
     kind: int,
     label: string,
     value: string,
@@ -146,6 +151,17 @@ component Glyph inherits Rectangle {
         border-width: 1.3px; border-color: tint; border-radius: 1px;
     }
     if kind == 4 : Rectangle { x: 4px; y: 6.5px; width: 8px; height: 1.2px; background: tint; }
+    // 5: microphone, a capsule on a yoke and a stand.
+    if kind == 5 : Rectangle {
+        x: 5.5px; y: 1.2px; width: 5px; height: 8px;
+        border-width: 1.3px; border-color: tint; border-radius: 2.5px;
+    }
+    if kind == 5 : Path {
+        width: 16px; height: 16px; stroke: tint; stroke-width: 1.3px; fill: transparent;
+        commands: "M 3 6.5 C 3 10.5 5.5 12 8 12 C 10.5 12 13 10.5 13 6.5";
+    }
+    if kind == 5 : Rectangle { x: 7.3px; y: 12px; width: 1.4px; height: 2.3px; background: tint; }
+    if kind == 5 : Rectangle { x: 5px; y: 14.3px; width: 6px; height: 1.3px; background: tint; }
 }
 
 component NavIcon inherits Rectangle {
@@ -375,19 +391,40 @@ component SliderRow inherits Rectangle {
     in property <int> value;
     in property <int> min;
     in property <int> max;
-    in property <string> display;
+    // Unit text appended to the live number ("%", " dB", ...). The number is
+    // `shown`, so the label follows the thumb while dragging.
+    in property <string> suffix;
     in property <bool> divider: true;
     callback released(int);
     in-out property <int> shown: value;
     in-out property <bool> dragging: false;
+    // Typed entry: `entry-error` replaces the label until the next interaction.
+    in-out property <string> entry-error: "";
+    private property <bool> typed: false;
     height: 52px;
     private property <float> ratio: max > min ? (root.shown - min) / (max - min) : 0.0;
 
     changed value => { if (!root.dragging) { root.shown = root.value; } }
+    private property <bool> editing: edit.has-focus;
+    changed editing => { Activity.typing = root.editing; }
+    changed dragging => { Activity.dragging = root.dragging; }
 
     pure function value-at(x: length) -> int {
         if (root.max <= root.min) { return root.min; }
         return (root.min + (root.max - root.min) * ((x - 7px) / (track.width - 14px)).clamp(0.0, 1.0)).round();
+    }
+
+    // Apply typed text: valid numbers go to the host, anything else shows a
+    // message and snaps back to the current value. Nothing is clamped.
+    function finish-entry(text: string) {
+        root.typed = false;
+        root.entry-error = SliderEntry.problem(text, root.min, root.max, root.suffix);
+        if (root.entry-error == "") {
+            root.shown = SliderEntry.number(text, root.min, root.max, root.suffix);
+            root.released(root.shown);
+        } else {
+            root.shown = root.value;
+        }
     }
 
     if divider : Divider { y: 0; }
@@ -395,23 +432,85 @@ component SliderRow inherits Rectangle {
         x: 0;
         y: 8px;
         height: 16px;
-        width: parent.width - 100px;
-        text: label;
-        color: Palette.muted;
+        width: parent.width - 108px;
+        text: root.entry-error != "" ? root.entry-error : label;
+        color: root.entry-error != "" ? Palette.danger : Palette.muted;
         font-size: 12px;
         vertical-alignment: center;
         overflow: elide;
     }
-    Text {
-        x: parent.width - 96px;
-        y: 8px;
-        height: 16px;
-        width: 96px;
-        text: display;
-        color: Palette.text;
-        font-size: 12px;
-        horizontal-alignment: right;
-        vertical-alignment: center;
+    // The value: a number you can click and type over. The Text shows
+    // `shown` live (also while dragging); the TextInput takes over on focus.
+    FocusScope {
+        x: parent.width - 104px;
+        y: 5px;
+        width: 104px;
+        height: 22px;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.typed = false;
+                root.entry-error = "";
+                root.shown = root.value;
+                edit.clear-focus();
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: edit.has-focus ? Palette.accent : value-ta.has-hover ? #46505C : transparent;
+            background: edit.has-focus ? Palette.bg : transparent;
+            Text {
+                x: 6px;
+                width: parent.width - 12px;
+                height: parent.height;
+                text: "\{root.shown}\{root.suffix}";
+                color: Palette.text;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                visible: !edit.has-focus;
+            }
+            edit := TextInput {
+                x: 6px;
+                width: parent.width - 12px;
+                height: parent.height;
+                color: Palette.text;
+                font-size: 12px;
+                single-line: true;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                visible: self.has-focus;
+                changed has-focus => {
+                    if (self.has-focus) {
+                        root.entry-error = "";
+                        root.typed = false;
+                        self.text = "\{root.shown}";
+                        self.select-all();
+                    } else if (root.typed) {
+                        root.finish-entry(self.text);
+                    }
+                }
+                edited => {
+                    root.typed = true;
+                    root.entry-error = "";
+                    // Typing moves the thumb as soon as the text is a valid value.
+                    if (SliderEntry.problem(self.text, root.min, root.max, root.suffix) == "") {
+                        root.shown = SliderEntry.number(self.text, root.min, root.max, root.suffix);
+                    }
+                }
+                accepted => {
+                    root.finish-entry(self.text);
+                    edit.clear-focus();
+                }
+            }
+            value-ta := TouchArea {
+                visible: !edit.has-focus;
+                mouse-cursor: text;
+                clicked => { edit.focus(); }
+            }
+        }
     }
     track := Rectangle {
         x: 0;
@@ -448,6 +547,9 @@ component SliderRow inherits Rectangle {
             mouse-cursor: pointer;
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down) {
+                    root.typed = false;
+                    root.entry-error = "";
+                    edit.clear-focus();
                     root.dragging = true;
                     root.shown = root.value-at(ta.mouse-x);
                 } else if (ev.kind == PointerEventKind.move) {
@@ -754,6 +856,153 @@ component ActionRow inherits Rectangle {
     }
 }
 
+component TextEntryRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> divider: true;
+    callback submitted(string);
+    // What the field held when it got focus; Escape puts it back.
+    private property <string> before: "";
+    private property <bool> editing: input.has-focus;
+    changed editing => { Activity.typing = root.editing; }
+    height: 42px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        padding-top: 1px;
+        spacing: 16px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            width: 96px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 28px;
+                background: Palette.bg;
+                border-width: 1px;
+                border-color: input.has-focus ? Palette.accent : Palette.line;
+                border-radius: 5px;
+                input := TextInput {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: root.value;
+                    color: Palette.text;
+                    font-size: 12px;
+                    single-line: true;
+                    vertical-alignment: center;
+                    // Enter, Tab or clicking away applies a changed value.
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            root.before = self.text;
+                        } else if (self.text != root.before) {
+                            root.before = self.text;
+                            root.submitted(self.text);
+                        }
+                    }
+                    accepted => {
+                        if (self.text != root.before) {
+                            root.before = self.text;
+                            root.submitted(self.text);
+                        }
+                    }
+                    key-pressed(event) => {
+                        if (event.text == Key.Escape) {
+                            self.text = root.before;
+                            self.clear-focus();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PickerRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> divider: true;
+    callback clicked;
+    height: 42px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        padding-top: 1px;
+        spacing: 16px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            width: 190px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 28px;
+                background: ta.has-hover ? Palette.bg3 : Palette.bg;
+                border-width: 1px;
+                border-color: ta.has-hover ? #46505C : Palette.line;
+                border-radius: 5px;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.value;
+                        color: Palette.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text { text: "Change"; color: Palette.dim; font-size: 11px; vertical-alignment: center; }
+                }
+                ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+            }
+        }
+    }
+}
+
+component MacroRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> divider: true;
+    callback clicked;
+    height: 46px;
+    if divider : Divider { y: 0; }
+    HorizontalLayout {
+        padding-top: 1px;
+        spacing: 16px;
+        Text {
+            text: root.label;
+            color: Palette.muted;
+            font-size: 12px;
+            width: 190px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.value;
+            color: Palette.text;
+            font-size: 12px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            Button { label: "Edit"; clicked => { root.clicked(); } }
+        }
+    }
+}
+
 component BlockView inherits Rectangle {
     in property <UiBlock> block;
     in property <bool> first;
@@ -775,7 +1024,7 @@ component BlockView inherits Rectangle {
             value: block.numeric;
             min: block.min;
             max: block.max;
-            display: block.value;
+            suffix: block.opt0;
             released(v) => { root.commit(block.setting, "\{v}"); }
         }
         if block.kind == 2 : MatrixBlock {
@@ -803,10 +1052,28 @@ component BlockView inherits Rectangle {
             swatch: block.swatch;
             pick(hex) => { root.commit(block.setting, hex); }
         }
+        if block.kind == 8 : TextEntryRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            submitted(text) => { root.commit(block.setting, block.opt0 + "=" + text); }
+        }
         if block.kind == 7 : ActionRow {
             divider: !root.first;
             label: block.label;
             clicked => { root.commit(block.setting, "run"); }
+        }
+        if block.kind == 9 : PickerRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            clicked => { Editors.open(block.setting, block.opt0); }
+        }
+        if block.kind == 10 : MacroRow {
+            divider: !root.first;
+            label: block.label;
+            value: block.value;
+            clicked => { Editors.open(block.setting, block.opt0); }
         }
     }
 }
@@ -908,9 +1175,9 @@ component StageDevice inherits Rectangle {
 
     // Largest art width and height/width of each wireframe's viewBox.
     private property <length> art-w: art == 0 ? 300px : art == 1 ? 300px : art == 2 ? 110px : art == 3 ? 150px
-        : art == 4 ? 260px : art == 5 ? 280px : art == 6 ? 100px : 130px;
+        : art == 4 ? 260px : art == 5 ? 280px : art == 6 ? 100px : art == 7 ? 130px : 100px;
     private property <float> aspect: art == 0 ? 0.5875 : art == 1 ? 0.375 : art == 2 ? 1.4857 : art == 3 ? 0.9286
-        : art == 4 ? 0.6546 : art == 5 ? 0.5467 : art == 6 ? 1.4033 : 1.1805;
+        : art == 4 ? 0.6546 : art == 5 ? 0.5467 : art == 6 ? 1.4033 : art == 7 ? 1.1805 : 1.6667;
 
     min-width: 124px;
     preferred-width: Math.max(art-w, 134px) + 16px;
@@ -936,7 +1203,8 @@ component StageDevice inherits Rectangle {
                     : art == 4 ? @image-url("wireframes/generic-laptop-muted.svg")
                     : art == 5 ? @image-url("wireframes/generic-keyboard-muted.svg")
                     : art == 6 ? @image-url("wireframes/generic-mouse-muted.svg")
-                    : @image-url("wireframes/generic-headset-muted.svg");
+                    : art == 7 ? @image-url("wireframes/generic-headset-muted.svg")
+                    : @image-url("wireframes/generic-microphone-muted.svg");
                 image-fit: contain;
                 image-rendering: smooth;
             }
@@ -950,7 +1218,8 @@ component StageDevice inherits Rectangle {
                     : art == 4 ? @image-url("wireframes/generic-laptop-accent.svg")
                     : art == 5 ? @image-url("wireframes/generic-keyboard-accent.svg")
                     : art == 6 ? @image-url("wireframes/generic-mouse-accent.svg")
-                    : @image-url("wireframes/generic-headset-accent.svg");
+                    : art == 7 ? @image-url("wireframes/generic-headset-accent.svg")
+                    : @image-url("wireframes/generic-microphone-accent.svg");
                 image-fit: contain;
                 opacity: selected || ta.has-hover ? 1.0 : 0.0;
             }
@@ -1209,6 +1478,15 @@ component DeviceView inherits Rectangle {
     private property <bool> single: root.width < 640px;
 
     ScrollView {
+        // Slint keeps keyboard focus when you click empty space, so a typed
+        // slider value would stay open. A click on any part of the page that has
+        // no control of its own moves focus here, which ends (and applies) the edit.
+        page-sink := FocusScope { width: 0px; height: 0px; }
+        TouchArea {
+            width: parent.width;
+            height: parent.height;
+            clicked => { page-sink.focus(); }
+        }
         VerticalLayout {
             padding-left: 24px;
             padding-right: 24px;
@@ -1775,5 +2053,18 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if MacroEd.open : MacroEditor {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+    if PickerState.open : ActionPicker {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
     }
 }

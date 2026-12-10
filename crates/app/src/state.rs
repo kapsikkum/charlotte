@@ -4,8 +4,10 @@
 //! through this type, which owns the live child processes, the current
 //! snapshots, and the persisted configuration.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use charlotte_core::Discovery;
 use charlotte_device_core::{Change, DeviceInfo, SettingCaps, Snapshot};
@@ -27,6 +29,76 @@ struct Record {
     read_error: Option<String>,
 }
 
+/// How often a visible device is re-read when its module gives no hint.
+pub const DEFAULT_REFRESH: Duration = Duration::from_millis(1500);
+/// Longest wait between reads of a healthy but slow module.
+const MAX_REFRESH: Duration = Duration::from_secs(30);
+/// Longest wait between attempts on a module that keeps failing.
+const MAX_FAILURE_BACKOFF: Duration = Duration::from_secs(60);
+/// A module whose last read took `t` is not read again for `t * SLOW_FACTOR`.
+const SLOW_FACTOR: u32 = 20;
+
+/// When one module may next be read in the background.
+///
+/// A slow module is read less often (so its subprocesses never run back to
+/// back), and a failing one backs off exponentially.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pacer {
+    next: Instant,
+    fails: u32,
+}
+
+impl Pacer {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            fails: 0,
+        }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    /// A read finished after `took`; `base` is the module's preferred interval.
+    pub fn succeeded(&mut self, now: Instant, took: Duration, base: Duration) {
+        self.fails = 0;
+        self.next = now + base.max(took * SLOW_FACTOR).min(MAX_REFRESH);
+    }
+
+    pub fn failed(&mut self, now: Instant, base: Duration) {
+        self.fails = (self.fails + 1).min(6);
+        self.next = now + (base * 2u32.pow(self.fails)).min(MAX_FAILURE_BACKOFF);
+    }
+}
+
+/// A background read in progress. The module's process travels to the worker
+/// thread and comes back in the reply, so nothing else can talk to that module
+/// meanwhile (the protocol allows one request at a time).
+struct InFlight {
+    rx: Receiver<ReadReply>,
+}
+
+struct ReadReply {
+    module: usize,
+    process: ProcessModule,
+    took: Duration,
+    results: Vec<(usize, Result<Snapshot, String>)>,
+}
+
+/// What a background read changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refreshed {
+    /// Nothing is being read.
+    Idle,
+    /// A read is still running.
+    Pending,
+    /// A read finished and the values on screen are out of date.
+    Changed,
+    /// A read finished and nothing needed updating.
+    Unchanged,
+}
+
 /// Everything the window needs, owned by the application shell.
 pub struct State {
     /// Resolved directories, absent when the environment cannot supply them.
@@ -42,6 +114,8 @@ pub struct State {
     records: Vec<Record>,
     running: Vec<RunningApp>,
     pub bundle: Bundle,
+    refresh: Option<InFlight>,
+    pacers: HashMap<usize, Pacer>,
 }
 
 impl State {
@@ -89,13 +163,163 @@ impl State {
             records: Vec::new(),
             running,
             bundle: Bundle::build(Vec::new(), Vec::new()),
+            refresh: None,
+            pacers: HashMap::new(),
         };
         state.reload();
         state
     }
 
+    /// Preferred time between background reads of `module`: the longest
+    /// `refresh_ms` hint any of its devices declares, else the default.
+    fn refresh_base(&self, module: usize) -> Duration {
+        self.records
+            .iter()
+            .filter(|record| record.module == module)
+            .filter_map(|record| record.info.extra.get("refresh_ms")?.as_u64())
+            .max()
+            .map_or(DEFAULT_REFRESH, Duration::from_millis)
+    }
+
+    /// Start re-reading the device card `device_index` in the background if one
+    /// of its modules is due. At most one read runs at a time, so a slow module
+    /// never queues work; returns whether a read started.
+    pub fn start_refresh(&mut self, device_index: usize, now: Instant) -> bool {
+        if self.refresh.is_some() {
+            return false;
+        }
+        let Some(device) = self.bundle.device(device_index) else {
+            return false;
+        };
+        let mut by_module: BTreeMap<usize, Vec<(usize, String)>> = BTreeMap::new();
+        for &index in &device.records {
+            if let Some(record) = self.records.get(index) {
+                by_module
+                    .entry(record.module)
+                    .or_default()
+                    .push((index, record.info.id.clone()));
+            }
+        }
+        let due = by_module.keys().copied().find(|module| {
+            self.pacers.get(module).is_none_or(|pacer| pacer.due(now))
+                && self
+                    .hosted
+                    .get(*module)
+                    .is_some_and(|hosted| hosted.process.is_some())
+        });
+        let Some(module) = due else {
+            return false;
+        };
+        let devices = by_module.remove(&module).unwrap_or_default();
+        let Some(process) = self.hosted[module].process.take() else {
+            return false;
+        };
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("charlotte-refresh".to_owned())
+            .spawn(move || {
+                let mut process = process;
+                let started = Instant::now();
+                let results = devices
+                    .into_iter()
+                    .map(|(record, id)| {
+                        let read = process
+                            .open(&id)
+                            .and_then(|()| process.read(&id))
+                            .map_err(|error| error.to_string());
+                        (record, read)
+                    })
+                    .collect();
+                let _ = tx.send(ReadReply {
+                    module,
+                    process,
+                    took: started.elapsed(),
+                    results,
+                });
+            });
+        if spawned.is_err() {
+            // The process went with the closure; the module cannot be used.
+            self.hosted[module].state = LoadState::Failed("could not start a read".to_owned());
+            return false;
+        }
+        self.refresh = Some(InFlight { rx });
+        true
+    }
+
+    /// Collect a finished background read, if there is one. With
+    /// `may_apply == false` (the user started editing meanwhile) the values are
+    /// dropped instead of shown; the next read fetches fresh ones.
+    pub fn poll_refresh(&mut self, now: Instant, may_apply: bool) -> Refreshed {
+        let Some(inflight) = &self.refresh else {
+            return Refreshed::Idle;
+        };
+        match inflight.rx.try_recv() {
+            Ok(reply) => {
+                self.refresh = None;
+                self.finish_refresh(reply, now, may_apply)
+            }
+            Err(TryRecvError::Empty) => Refreshed::Pending,
+            Err(TryRecvError::Disconnected) => {
+                // The reader thread died with the module's process.
+                self.refresh = None;
+                Refreshed::Idle
+            }
+        }
+    }
+
+    /// Wait for a background read before talking to a module. Reads are short,
+    /// and a module that hangs is killed by the host's request timeout.
+    fn settle(&mut self) {
+        if let Some(inflight) = self.refresh.take()
+            && let Ok(reply) = inflight.rx.recv()
+        {
+            self.finish_refresh(reply, Instant::now(), true);
+        }
+    }
+
+    fn finish_refresh(&mut self, reply: ReadReply, now: Instant, may_apply: bool) -> Refreshed {
+        let ReadReply {
+            module,
+            process,
+            took,
+            results,
+        } = reply;
+        if let Some(hosted) = self.hosted.get_mut(module) {
+            hosted.process = Some(process);
+        }
+        let base = self.refresh_base(module);
+        let pacer = self.pacers.entry(module).or_insert_with(|| Pacer::new(now));
+        if results.iter().any(|(_, result)| result.is_err()) {
+            pacer.failed(now, base);
+        } else {
+            pacer.succeeded(now, took, base);
+        }
+        if !may_apply {
+            return Refreshed::Unchanged;
+        }
+        let mut changed = false;
+        for (index, result) in results {
+            // A failed read keeps the last good values on screen.
+            let (Some(record), Ok(snapshot)) = (self.records.get_mut(index), result) else {
+                continue;
+            };
+            if record.snapshot != snapshot || record.read_error.is_some() {
+                record.snapshot = snapshot;
+                record.read_error = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.rebuild();
+            Refreshed::Changed
+        } else {
+            Refreshed::Unchanged
+        }
+    }
+
     /// Re-enumerate every loaded module, re-read every device, rebuild the view.
     pub fn reload(&mut self) {
+        self.settle();
         self.running = conflict::running_apps();
         let mut records = Vec::new();
 
@@ -125,16 +349,18 @@ impl State {
         setting_index: usize,
         raw: &str,
     ) -> Result<String, String> {
+        self.settle();
         let device = self
             .bundle
             .device(device_index)
             .ok_or_else(|| format!("no device at index {device_index}"))?;
-        let record_index = device.record;
-        let key = device
+        let setting_vm = device
             .settings
             .get(setting_index)
-            .map(|setting| setting.key.clone())
             .ok_or_else(|| format!("no setting at index {setting_index}"))?;
+        // Each setting is routed to the unit (and so the module) that declared it.
+        let record_index = setting_vm.record;
+        let key = setting_vm.key.clone();
         let label = device
             .settings
             .get(setting_index)
@@ -204,6 +430,17 @@ impl State {
 
         let actual = model::value_text(&applied.actual);
         self.rebuild();
+        // Map settings (button assignments, macros) answer with the whole map,
+        // so judge them by the entries that were changed, not by the dump.
+        if let Some(saved) = model::map_entries_confirmed(&requested, &applied.actual) {
+            return if saved {
+                Ok(format!("{label}: saved and read back from the device"))
+            } else {
+                Err(format!(
+                    "{label}: the device read back something different from what was sent"
+                ))
+            };
+        }
         if applied.actual != requested {
             Ok(format!(
                 "{label}: asked for {}, device reports {actual}",
@@ -216,8 +453,11 @@ impl State {
 
     /// Device read error worth showing on the device page, if any.
     pub fn record_error(&self, device_index: usize) -> Option<String> {
-        let record = self.bundle.device(device_index)?.record;
-        self.records.get(record)?.read_error.clone()
+        let device = self.bundle.device(device_index)?;
+        device
+            .records
+            .iter()
+            .find_map(|record| self.records.get(*record)?.read_error.clone())
     }
 
     /// Change one persisted application setting.
@@ -459,7 +699,7 @@ mod tests {
         state.set_app_toggle("start_minimized", false).unwrap();
         state.set_app_toggle("close_to_tray", false).unwrap();
 
-        let text = std::fs::read_to_string(&paths.config_dir.join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(paths.config_dir.join("config.toml")).unwrap();
         assert!(text.contains("start_minimized = false"));
         assert!(text.contains("close_to_tray = false"));
 
@@ -470,7 +710,7 @@ mod tests {
 
         let mut reset = reloaded;
         reset.reset_config().unwrap();
-        let text = std::fs::read_to_string(&paths.config_dir.join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(paths.config_dir.join("config.toml")).unwrap();
         assert!(text.contains("start_minimized = true"));
         assert!(reset.config.app.start_minimized);
     }
@@ -535,5 +775,46 @@ mod tests {
             .config_dir,
             dir.path().join(".config/charlotte")
         );
+    }
+
+    #[test]
+    fn pacer_is_due_immediately_then_waits_the_base_interval() {
+        let t0 = Instant::now();
+        let mut pacer = Pacer::new(t0);
+        assert!(pacer.due(t0));
+        pacer.succeeded(t0, Duration::from_millis(5), DEFAULT_REFRESH);
+        assert!(!pacer.due(t0 + Duration::from_millis(1499)));
+        assert!(pacer.due(t0 + DEFAULT_REFRESH));
+    }
+
+    #[test]
+    fn pacer_slows_down_for_slow_modules_but_caps_the_wait() {
+        let t0 = Instant::now();
+        let mut pacer = Pacer::new(t0);
+        // A 300 ms read is not repeated for 6 s.
+        pacer.succeeded(t0, Duration::from_millis(300), DEFAULT_REFRESH);
+        assert!(!pacer.due(t0 + Duration::from_millis(5999)));
+        assert!(pacer.due(t0 + Duration::from_secs(6)));
+        // A very slow one is capped.
+        pacer.succeeded(t0, Duration::from_secs(4), DEFAULT_REFRESH);
+        assert!(pacer.due(t0 + MAX_REFRESH));
+    }
+
+    #[test]
+    fn pacer_backs_off_on_failure_and_recovers_on_success() {
+        let t0 = Instant::now();
+        let mut pacer = Pacer::new(t0);
+        pacer.failed(t0, DEFAULT_REFRESH);
+        let first = pacer.next - t0;
+        pacer.failed(t0, DEFAULT_REFRESH);
+        let second = pacer.next - t0;
+        assert!(second > first);
+        for _ in 0..20 {
+            pacer.failed(t0, DEFAULT_REFRESH);
+        }
+        assert!(pacer.next - t0 <= MAX_FAILURE_BACKOFF);
+        pacer.succeeded(t0, Duration::from_millis(1), DEFAULT_REFRESH);
+        assert_eq!(pacer.fails, 0);
+        assert_eq!(pacer.next - t0, DEFAULT_REFRESH);
     }
 }

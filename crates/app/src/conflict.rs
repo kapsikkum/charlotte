@@ -60,10 +60,10 @@ where
 {
     let mut found = Vec::new();
     for process in processes {
-        if let Some(app) = classify(process.as_ref()) {
-            if !found.contains(&app) {
-                found.push(app);
-            }
+        if let Some(app) = classify(process.as_ref())
+            && !found.contains(&app)
+        {
+            found.push(app);
         }
     }
     found.sort_by_key(|app| match app.vendor {

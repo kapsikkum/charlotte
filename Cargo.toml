@@ -12,7 +12,9 @@ members = [
   "crates/platform",
   "crates/repo",
   "modules/logitech-hidpp",
+  "modules/razer-keyboard",
   "modules/razer-laptop",
+  "modules/razer-kraken",
 ]
 
 [workspace.package]
