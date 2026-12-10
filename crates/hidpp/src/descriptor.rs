@@ -70,6 +70,11 @@ pub struct DeviceDescriptor {
     pub key_layout: Option<(u16, u16)>,
     /// Control count from the vendor manifest/teardown.
     pub buttons: Option<u16>,
+    /// `0x1b04` `setCidReporting` write + read-back verified on real
+    /// hardware for this PID. Only then may the module present the generic
+    /// control map as writable; the probed table still decides which
+    /// controls actually have a remap target.
+    pub remap_verified: bool,
 }
 
 const G502X_ZONES: &[ZoneSpec] = &[
@@ -114,6 +119,7 @@ pub const DEVICES: &[DeviceDescriptor] = &[
         zones: G502X_ZONES,
         key_layout: None,
         buttons: Some(11),
+        remap_verified: false,
     },
     DeviceDescriptor {
         pid: 0xc33c,
@@ -128,6 +134,11 @@ pub const DEVICES: &[DeviceDescriptor] = &[
         // the wireframe key grid. Supersedes the earlier inferred 5×15 hint.
         key_layout: Some((6, 21)),
         buttons: Some(15),
+        // Verified on a G512 (2026-12-10): divert toggle and self-remap
+        // written, read back, and restored byte-identical. Its probed
+        // table offers no non-self targets (group masks are all zero),
+        // so no writable setting results there today.
+        remap_verified: true,
     },
     DeviceDescriptor {
         pid: 0x0a5b,
@@ -139,6 +150,7 @@ pub const DEVICES: &[DeviceDescriptor] = &[
         zones: G933_ZONES,
         key_layout: None,
         buttons: Some(3),
+        remap_verified: false,
     },
 ];
 

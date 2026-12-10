@@ -8,6 +8,7 @@ This file records where the protocol knowledge in `crates/hidpp` and
 | Source | Used for | Not used for |
 |---|---|---|
 | Logitech HID++ 2.0 public specification | framing, root feature, error codes, function numbers | no code or tables copied |
+| Public `0x1b04` feature specification (lekensteyn.nl mirror of the Logitech special-keys/mouse-buttons spec) | `getCidInfo`/`getCidReporting`/`setCidReporting` byte layouts, flag and valid-bit positions, group-mask remap rule, echo response | no code or tables copied; the Rust layout was re-derived and pinned with its own tests |
 | libratbag `src/hidpp20.c`, `src/hidpp20.h` | cross-check of feature ids, function numbers and payload offsets | no source copied; GPL-2.0 code was read as a protocol reference only |
 | Solaar `lib/logitech_receiver/hidpp20.py`, `settings_templates.py`, `common.py` | cross-check of battery, DPI, LED effect and report-rate layouts | no source copied; GPL-2.0 code was read as a protocol reference only |
 | Solaar `lib/logitech_receiver/base.py` notification dispatch | cross-check that HID++ 2.0 notifications carry software id 0 | no source copied; GPL-2.0 code was read as a protocol reference only |
@@ -25,12 +26,12 @@ G933 LGS manifest, as recorded in `docs/FINDINGS-logitech.md` §7.1.
 
 ## Hardware verification
 
-**Nothing has been run against real hardware.**
-
-`/dev/hidraw*` on the development host is root-only and the sandbox sets
-`no_new_privs`, so no HID feature request has been sent. All tests use a scripted
-transport. No test asserts a value that was measured from a device, because none
-was.
+**Mostly untested on hardware, with dated exceptions below.** The onboard
+profiles work (`0x8100`) was verified on a real G502 HERO, and the `0x1b04`
+remap write path on a real G512 (2026-12-10). Everything else still rests on
+the public layouts and the scripted-transport tests; no test asserts a value
+measured from a device, because the scripted frames are built from the spec,
+not captured.
 
 Consequences:
 
@@ -78,9 +79,14 @@ Consequences:
     zones, and all button counts come from vendor manifests/teardowns and
     product knowledge, not from this host's devices. (The G512 key layout was
     an inferred 5×15 hint here; it was replaced by the probed grid below.)
-11. **`0x1b04` info layout.** `[control_id_u16, task_id_u16, flags]` is read-only.
-    No `setCidReporting` is implemented because the divert/mapping payload was not
-    certain enough to write.
+11. **`0x1b04` reporting high byte.** `getCidReporting` parameter 5 and the
+    matching `setCidReporting` position are only in the v4 references
+    (Solaar reads them as flags; libratbag ignores them on write). The write
+    here sends the five spec-defined parameter bytes and never sets valid
+    bits for high flags, so high-byte state is left untouched. Verified on
+    the G512 (2026-12-10, below): the low-byte layouts, echo and read-back
+    all matched. Behaviour on a device that uses high reporting flags is
+    not verified.
 
 ## Deliberate omissions
 
@@ -122,6 +128,78 @@ Then check, per device:
 Until that runs, treat every setting as "implemented from the public layout,
 not proven on this hardware".
 
+## `0x1b04` remap write path (live test, 2026-12-10)
+
+Code: `crates/hidpp/src/features/controls.rs`
+(`reporting`, `encode_set_reporting`, `set_mapped`),
+`modules/logitech-hidpp/src/main.rs` (`buttons.map` apply).
+
+Sources: the public `0x1b04` specification above for the byte layouts
+(fn 2 `[cid, flags, remapped, flags_high]`, fn 3
+`[cid, flags-with-valid-bits, remap]` echoing the request, group-mask
+target rule, remap-to-self to restore). libratbag and Solaar were
+cross-checked and agree on function numbers, the five parameter bytes and
+the echo; they differ only in which valid bits they set for a remap-only
+change (Solaar: none; libratbag: divert/persist/raw-XY valids around the
+values it last read). This implementation reads the current reporting
+state first and rewrites those three values with their valid bits set, so
+a remap cannot disturb diversion state. Nothing was copied.
+
+**G502 X (046d:c099): the feature is absent.** Its HID++ feature table
+(21 features via `0x0001`) has no `0x1b04` and no `0x1c00`;
+`IRoot.getFeature(0x1b04)` returns index 0. Calling `0x1e00`
+(enable hidden features, fn 0 accepted) did not add it. So the module
+shows no `buttons.map` on this unit at all, and no write was attempted.
+Button configuration on the G502 X remains whatever the `0x8100` onboard
+path supports (`0x8100` is present at index 20; on this unit the module's
+onboard probe did not pass, so no `onboard.buttons` setting appeared —
+observed, not investigated here).
+
+**G512 (046d:c33c): write + read-back proven, then restored.** Feature
+`0x1b04` v3 at index 18. Probed table has four controls (cids
+`0x00f7..0x00fa`, tasks `0x00cc..0x00cf`, flags `0x7a` = reprog +
+divertable + persistently divertable), every one with group 0 and group
+mask 0, and every reporting reply `mapped_to = 0`, flags 0. Sequence,
+one change at a time, full table re-read after each step:
+
+- Divert on (`00 f7 2b 00 00`): accepted, echo exact, reporting read back
+  flags `0x01`, mapping still default.
+- Divert off (`00 f7 2a 00 00`): accepted, echo exact, reporting back to
+  the original bytes.
+- Self-remap (`00 f7 2a 00 f7`): accepted, echo exact, reporting read back
+  `mapped_to = 0x00f7` (explicit self), flags still 0.
+- Restore (`00 f7 2a 00 00`): on this firmware remap 0 cleared the
+  explicit self back to the default sentinel 0 (the v2 spec text says
+  0 = keep; the implementation here sends the control's own id to
+  restore, which is the spec's documented way and reads back as the
+  same effective mapping).
+- The same self-remap + restore through the Rust `Device` API
+  (`set_control_mapping`) also read back correctly.
+- Final full snapshot (count, all `getCidInfo` rows, all
+  `getCidReporting` replies) is identical to the pre-test snapshot,
+  byte for byte. The keyboard was left exactly as found.
+
+**Consequence for `buttons.map`:** the G512's group masks are all zero,
+so no non-self target is valid there; the G502 X has no feature. The
+module therefore presents `buttons.map` as writable only when both
+conditions hold — the PID's remap write is hardware-verified
+(descriptor `remap_verified`, currently only the G512) *and* the probed
+table offers a reprogrammable control with a non-self target. On the
+units in hand that means: G512 read-only (apply returns
+`unsupported`), G502 X no setting. The write path is proven and ready
+for a device whose table offers targets.
+
+**Interaction with onboard bindings:** `0x1b04` remapping is temporary
+device state (the spec resets it on a HID++ configuration reset) and is
+independent of the stored `0x8100` profile bindings in
+`onboard.buttons`. They do not synchronise: a `0x1b04` remap changes
+what the control reports now; an `onboard.buttons` edit changes what
+the stored profile says. Neither reads the other back.
+
+Not verified: a non-self remap on any device (none in hand offers a
+target), persistence across replug, diverted-button events, and the
+high reporting byte (item 11 above).
+
 ## HID++ notifications (2026-12-10)
 
 Code: `crates/hidpp/src/notifications.rs`, `Device::next_notification` in
@@ -154,6 +232,7 @@ Not decoded: `0x1b04` raw-XY (fn 1), analytics-key (fn 2) and raw-wheel
 `0x1b04` note above), so there is nothing honest to decode against yet.
 Receiver slot walking beyond `0x00`/`0xff` stays out of scope for the
 reasons recorded in `docs/HIDPP.md` §6.
+>>>>>>> upstream/master
 
 ## Onboard profiles, button bindings and macros (`0x8100`)
 

@@ -226,10 +226,35 @@ Used only when `0x8070` is absent.
 
 ### `0x1b04` REPROG_CONTROLS_V4
 
-- fn 0: reply `[count]`.
-- fn 1 `getCidInfo(index)`: `[control_id_u16, task_id_u16, flags]`.
-- Read-only in this module. `setCidReporting` is deliberately not implemented
-  because the mapping/divert layout is not certain enough to write safely.
+- fn 0 `getCount`: reply `[count]`.
+- fn 1 `getCidInfo(index)`:
+  `[control_id_u16, task_id_u16, flags, pos, group, group_mask, extra_flags]`.
+  Flags byte: mouse `0x01`, fkey `0x02`, hotkey `0x04`, fn-toggle `0x08`,
+  reprogrammable `0x10`, divertable `0x20`, persistently divertable `0x40`,
+  virtual `0x80`; extra-flags bit 0 is the raw-XY capability.
+- fn 2 `getCidReporting(cid)`:
+  `[control_id_u16, flags, remapped_u16, flags_high]`; flags bit 0 diverted,
+  bit 2 persistently diverted, bit 4 raw-XY diverted. `remapped` is the
+  target control id, or 0 for "itself".
+- fn 3 `setCidReporting(cid, flags, remap)`: five parameter bytes
+  `[cid_u16, flags, remap_u16]` in a long report. Each flags value bit has a
+  sibling valid bit (divert `0x01`/`0x02`, persist `0x04`/`0x08`, raw-XY
+  `0x10`/`0x20`); flags without a valid bit are left unchanged. `remap` is
+  the target control id, the control's own id to restore its default, or 0
+  to keep the current mapping. The device echoes the request packet.
+- Only targets the source control's group mask names (group mask bit
+  `1 << (group - 1)`) plus the control itself are written; anything else is
+  refused before writing. Divert/persist/raw-XY state is preserved.
+  `apply` writes only buttons whose effective mapping changes, verifies by
+  read-back, and rolls earlier writes back if a later one fails.
+- Hardware (2026-12-10, details in `modules/logitech-hidpp/CLEANROOM.md`):
+  the write/read-back path was proven on a G512 (divert toggle, self-remap,
+  restore byte-identical). The G502 X firmware has no `0x1b04` feature at
+  all, and the G512's probed table offers no non-self target (all group
+  masks zero), so `buttons.map` is writable on neither unit today: absent
+  on the G502 X, read-only on the G512. The generic remap is also
+  temporary device state (reset by a HID++ configuration reset); stored
+  per-profile bindings remain the `0x8100` onboard path.
 
 ### Notifications (unsolicited reports)
 
@@ -316,7 +341,7 @@ Settings are generated only from probed features:
 | `lighting.keys` | matrix | `0x8080`, G512 layout only |
 | `lighting.brightness` | slider | `0x1300`, only if `0x8070` absent |
 | `buttons.count` | readout | `0x1b04` |
-| `buttons.map` | buttons, read-only | `0x1b04` |
+| `buttons.map` | buttons (writable only when hardware-verified and a real target exists, else read-only) | `0x1b04` |
 | `onboard.buttons` | buttons | `0x8100`, only when the onboard probe succeeds |
 | `onboard.macros` | `macro_editor` (other kind) | `0x8100`, only when the onboard probe succeeds |
 
@@ -378,8 +403,11 @@ Nothing arriving answers `{"timeout":true}`.
   G512 both answer via the `0x8060` read path.
 - Onboard profiles and macros **are** implemented (`0x8100`; see §3
   `0x8100` ONBOARD_PROFILES and `modules/logitech-hidpp/src/profiles.rs`).
-- `0x1b04` is read-only: `setCidReporting` is not implemented
-  (`crates/hidpp/src/features/controls.rs`).
+- `0x1b04` writes are implemented (`setCidReporting` with verified
+  read-back, `crates/hidpp/src/features/controls.rs`), but `buttons.map`
+  only becomes writable when a probed non-self target exists: on the
+  G502 X the feature is absent, and on the G512 no target exists, so it
+  stays read-only on both attached units.
 - Notifications are decoded only for the layouts in §3; other event
   functions (including `0x1b04` raw-XY/analytics/raw-wheel, which need
   diversion this stack never enables) are skipped, not guessed.
@@ -389,7 +417,10 @@ Nothing arriving answers `{"timeout":true}`.
   G502 X (`046d:c099`) and G512 (`046d:c33c`), DPI set/read-back on the G502 X
   and lighting modes (fixed/breathing/cycle/off, each read back) on the G512
   were live-verified in Dec 2026, and G512 per-key (`0x8080`) writes were
-  verified with read-back and restore on 2026-12-10; `docs/FINDINGS-logitech.md`
+  verified with read-back and restore on 2026-12-10; the `0x1b04` remap
+  write path was likewise verified on the G512 on 2026-12-10
+  (snapshot/remap/restore, byte-identical after; see
+  `modules/logitech-hidpp/CLEANROOM.md`). `docs/FINDINGS-logitech.md`
   (2026-12-04) records the earlier enumeration for those three units. The
   G933 remains unverified.
 >>>>>>> upstunverified. The module `events` op on the wired G502 X and G512 answers
