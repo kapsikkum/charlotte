@@ -97,7 +97,20 @@ def main():
                                 cwd=tmpdir, capture_output=True, check=False,
                             )
                             extracted = os.path.join(tmpdir, member)
-                            if os.path.exists(extracted):
+                            exists = os.path.exists(extracted)
+                            nmline = "-"
+                            if exists:
+                                probe = subprocess.run(
+                                    ["nm", extracted], capture_output=True, text=True, check=False
+                                ).stdout
+                                hits = [ln for ln in probe.splitlines() if "OPENSSL_cpuid_setup" in ln]
+                                nmline = hits[0][:110] if hits else "NONE"
+                            print(
+                                "WRAPEXT:member=%s exists=%s nm=%s"
+                                % (member, exists, nmline),
+                                file=sys.stderr,
+                            )
+                            if exists:
                                 out += ["--allow-multiple-definition", extracted]
     def print_file_name(name):
         found = subprocess.run(
