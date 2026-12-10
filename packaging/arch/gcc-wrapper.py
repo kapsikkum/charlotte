@@ -41,6 +41,7 @@ def main():
         if arg == "-o" and i + 1 < len(args):
             output = os.path.basename(args[i + 1])
             break
+    print("WRAPMODE:output=%s direct=%s" % (output, output == "charlotte"), file=sys.stderr)
     if output != "charlotte":
         os.execvp("cc", ["cc"] + args)
     crt = crt_files()
@@ -85,7 +86,7 @@ def main():
     for directory in reversed(extra_dirs):
         out.insert(pos, "-L" + directory)
     out += ["--no-as-needed", "-lgcc", gcc_s, "-lc", "-lm",
-            "-lpthread", "-ldl", "-lutil"]
+            "-lpthread", "-ldl", "-lutil", "-u", "ZSTD_decompressStream"]
     out += tail_crt
     os.execvp("ld.lld", ["ld.lld"] + out)
 

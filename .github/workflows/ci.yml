@@ -113,6 +113,9 @@ jobs:
             grep -am3 'WRAPARGS' /tmp/makepkg.clean.log | while read -r line; do
               echo "::error title=arch wrap::$(echo "$line" | cut -c1-300)"
             done
+            grep -am3 'WRAPMODE' /tmp/makepkg.clean.log | while read -r line; do
+              echo "::error title=arch mode::$(echo "$line" | cut -c1-300)"
+            done
             grep -am6 'ZPOS:' /tmp/makepkg.clean.log | while read -r line; do
               echo "::error title=arch zpos::$(echo "$line" | cut -c1-300)"
             done
