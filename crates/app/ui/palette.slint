@@ -1,25 +1,58 @@
-// Colours and type shared by the main window and the editor overlays.
+// The look of the app in one place: colours, type sizes and metrics.
 
 // Inter ships with the app, so text looks the same on every system.
 import "fonts/InterVariable.ttf";
 
 export global Palette {
-    in-out property <color> bg: #16181C;
-    in-out property <color> bg1: #1B1E23;
-    in-out property <color> panel: #1B1E23;
-    in-out property <color> bg2: #20242A;
-    in-out property <color> bg3: #252A31;
-    in-out property <color> line: #292E36;
-    in-out property <color> line2: #343A44;
-    in-out property <color> text: #E7EAEE;
-    in-out property <color> muted: #9098A3;
-    in-out property <color> dim: #6B7480;
-    in-out property <color> accent: #D9A441;
-    in-out property <color> accent-hi: #F6D27A;
-    in-out property <color> danger: #E5484D;
-    in-out property <color> ok: #7FB069;
+    // Surfaces, back to front.
+    out property <color> bg: #141619;
+    out property <color> bg1: #191C20;
+    out property <color> panel: #1C1F24;
+    out property <color> field: #131518;
+    out property <color> raised: #282D34;
+    out property <color> hover: #323841;
+    out property <color> pressed: #202429;
+    out property <color> scrim: #0A0B0DCC;
+    out property <color> bg2: #20242A;
+    out property <color> bg3: #252A31;
+
+    out property <color> line: #2A2F36;
+    out property <color> line2: #3C434D;
+    out property <color> line3: #535C69;
+
+    out property <color> text: #ECEEF1;
+    out property <color> muted: #AAB1BB;
+    out property <color> dim: #868E9A;
+
+    out property <color> accent: #D9A441;
+    out property <color> accent-hi: #F0C774;
+    out property <color> accent-lo: #B98A33;
+    out property <color> accent-soft: #2F2613;
+    out property <color> on-accent: #1A1406;
+
+    out property <color> danger: #F2777B;
+    out property <color> danger-soft: #331A1C;
+    out property <color> danger-line: #6B2F33;
+    out property <color> warn: #EBD9AB;
+    out property <color> warn-soft: #272113;
+    out property <color> warn-line: #5A4A22;
+    out property <color> ok: #86BD6E;
 }
 
 export global Type {
     out property <string> family: "Inter Variable";
+    out property <length> title: 20px;
+    out property <length> heading: 14px;
+    out property <length> body: 13px;
+    out property <length> small: 12px;
+}
+
+export global Metrics {
+    // Height of every button, option and text field.
+    out property <length> control: 32px;
+    out property <length> radius: 6px;
+    out property <length> card-radius: 10px;
+    // Space between the window content and the edge of a page.
+    out property <length> margin: 28px;
+    out property <duration> quick: 110ms;
 }
