@@ -1,0 +1,271 @@
+// Controls shared by the main window and the editors. Each one has the same
+// height, radius and rest, hover, pressed, disabled and focus looks.
+
+import { Palette, Type, Metrics } from "palette.slint";
+
+export global Icons {
+    out property <image> back: @image-url("icons/back.svg");
+    out property <image> rescan: @image-url("icons/rescan.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> up: @image-url("icons/up.svg");
+    out property <image> down: @image-url("icons/down.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> record: @image-url("icons/record.svg");
+    out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> warning: @image-url("icons/warning.svg");
+    out property <image> devices: @image-url("icons/devices.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> modules: @image-url("icons/modules.svg");
+    out property <image> about: @image-url("icons/about.svg");
+
+    // `kind` is DeviceClass::glyph() in src/model.rs.
+    public pure function device(kind: int) -> image {
+        return kind == 0 ? @image-url("icons/laptop.svg")
+            : kind == 1 ? @image-url("icons/keyboard.svg")
+            : kind == 2 ? @image-url("icons/mouse.svg")
+            : kind == 3 ? @image-url("icons/headset.svg")
+            : @image-url("icons/microphone.svg");
+    }
+}
+
+export component Icon inherits Image {
+    in property <length> size: 16px;
+    in property <color> tint: Palette.muted;
+    width: root.size;
+    height: root.size;
+    image-fit: contain;
+    colorize: root.tint;
+}
+
+// Makes a mouse-driven control reachable with Tab, and draws the focus ring
+// just outside it.
+export component KeyFocus inherits FocusScope {
+    in property <length> radius: Metrics.radius;
+    callback activated;
+    focus-on-tab-navigation: true;
+    // Mouse clicks stay with the TouchArea underneath; this is only for Tab.
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (event.text == " " || event.text == "\n") {
+            root.activated();
+            return accept;
+        }
+        reject
+    }
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        visible: root.has-focus;
+        border-width: 2px;
+        border-color: Palette.accent-hi;
+        border-radius: root.radius + 3px;
+    }
+}
+
+export component Label inherits Text {
+    color: Palette.muted;
+    font-size: Type.body;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Palette.line;
+}
+
+export enum ButtonKind { normal, primary, ghost, danger }
+
+export component Button inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <ButtonKind> kind;
+    // Held on, like Record while it is recording.
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    private property <bool> primary: root.kind == ButtonKind.primary;
+    private property <bool> danger: root.kind == ButtonKind.danger;
+    private property <color> ink: root.primary ? Palette.on-accent
+        : root.active ? Palette.accent-hi
+        : root.danger ? Palette.danger
+        : root.kind == ButtonKind.ghost && !ta.has-hover ? Palette.muted : Palette.text;
+
+    height: Metrics.control;
+    min-width: Metrics.control;
+    border-radius: Metrics.radius;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.4;
+    border-color: root.primary || root.kind == ButtonKind.ghost ? transparent
+        : root.active ? Palette.accent
+        : root.danger ? Palette.danger-line
+        : ta.has-hover ? Palette.line3 : Palette.line2;
+    background: root.primary ? (ta.pressed ? Palette.accent-lo : ta.has-hover ? Palette.accent-hi : Palette.accent)
+        : root.active ? Palette.accent-soft
+        : root.danger ? (ta.pressed ? Palette.pressed : ta.has-hover ? Palette.danger-soft : transparent)
+        : ta.pressed ? Palette.pressed
+        : ta.has-hover ? Palette.hover
+        : root.kind == ButtonKind.ghost ? transparent : Palette.raised;
+    animate background, border-color { duration: Metrics.quick; }
+
+    HorizontalLayout {
+        padding-left: root.label == "" ? 0px : root.icon.width > 0 ? 10px : 14px;
+        padding-right: root.label == "" ? 0px : 14px;
+        spacing: 7px;
+        alignment: center;
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            Icon { source: root.icon; size: 15px; tint: root.ink; }
+        }
+        if root.label != "" : Text {
+            text: root.label;
+            color: root.ink;
+            font-size: Type.body;
+            font-weight: root.primary ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    KeyFocus {
+        enabled: root.enabled;
+        activated => { root.clicked(); }
+    }
+}
+
+// One option out of a set; put them in an Options row.
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    height: Metrics.control;
+    min-width: 56px;
+    border-radius: Metrics.radius;
+    border-width: 1px;
+    border-color: root.on ? Palette.accent : ta.has-hover ? Palette.line3 : Palette.line2;
+    background: root.on ? Palette.accent-soft
+        : ta.pressed ? Palette.pressed
+        : ta.has-hover ? Palette.hover : transparent;
+    animate background, border-color { duration: Metrics.quick; }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        Text {
+            text: root.label;
+            color: root.on ? Palette.accent-hi : ta.has-hover ? Palette.text : Palette.muted;
+            font-size: Type.body;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    KeyFocus { activated => { root.clicked(); } }
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.on ? Palette.accent : Palette.hover;
+    animate background { duration: Metrics.quick; }
+
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        y: 3px;
+        x: root.on ? 19px : 3px;
+        border-radius: 7px;
+        background: root.on ? Palette.on-accent : Palette.muted;
+        animate x { duration: Metrics.quick; easing: ease-out; }
+    }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    out property <bool> editing: input.has-focus;
+    // Every keystroke, so leaving the field by any route keeps the value.
+    callback edited(string);
+    // Enter.
+    callback accepted(string);
+    // Fires once when the user is done with the field: Enter, or focus leaving
+    // by Tab or a click elsewhere, if the text changed since it was focused.
+    callback committed(string);
+    // What the field held when it got focus; Escape puts it back.
+    private property <string> before: "";
+
+    function commit() {
+        if (input.text != root.before) {
+            root.before = input.text;
+            root.committed(input.text);
+        }
+    }
+
+    height: Metrics.control;
+    min-width: 60px;
+    background: Palette.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Palette.accent : hover.has-hover ? Palette.line3 : Palette.line2;
+    border-radius: Metrics.radius;
+    clip: true;
+    animate border-color { duration: Metrics.quick; }
+
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    input := TextInput {
+        x: 10px;
+        width: root.width - 20px;
+        height: root.height;
+        color: Palette.text;
+        font-size: Type.body;
+        selection-background-color: Palette.accent;
+        selection-foreground-color: Palette.on-accent;
+        single-line: true;
+        vertical-alignment: center;
+        changed has-focus => {
+            if (self.has-focus) { root.before = self.text; } else { root.commit(); }
+        }
+        edited => { root.edited(self.text); }
+        accepted => {
+            root.accepted(self.text);
+            root.commit();
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                self.text = root.before;
+                root.edited(root.before);
+                self.clear-focus();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if input.text == "" && root.placeholder != "" : Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.placeholder;
+        color: Palette.dim;
+        font-size: Type.body;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Options side by side; they wrap when they run out of room.
+export component Options inherits FlexboxLayout {
+    spacing: 4px;
+}

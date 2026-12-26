@@ -82,40 +82,32 @@ pub fn rail_devices(devices: &[DeviceVm]) -> Vec<UiRailDevice> {
 }
 
 /// Grid slots for the panel cards: wide panels take a full row, the rest pair
-/// up left/right. `index` is the single-column position used on narrow windows.
+/// up left/right. A panel with nothing to pair with takes the row too, so the
+/// page has no holes. `index` is the single-column position used on narrow
+/// windows.
 pub fn panels(device: &DeviceVm) -> Vec<UiPanel> {
     let mut row = 0;
     let mut col = 0;
-    device
-        .panels
+    let panels = &device.panels;
+    panels
         .iter()
         .enumerate()
         .map(|(index, panel)| {
-            let (slot_row, slot_col, span) = if panel.wide {
-                if col == 1 {
-                    row += 1;
-                    col = 0;
-                }
-                let slot = (row, 0, 2);
+            let alone = panel.wide || panels.get(index + 1).is_none_or(|next| next.wide);
+            let span = if col == 0 && alone { 2 } else { 1 };
+            let slot = (row, col);
+            col += span;
+            if col == 2 {
                 row += 1;
-                slot
-            } else {
-                let slot = (row, col, 1);
-                if col == 0 {
-                    col = 1;
-                } else {
-                    col = 0;
-                    row += 1;
-                }
-                slot
-            };
+                col = 0;
+            }
             UiPanel {
                 index: index as i32,
                 title: panel.label.clone().into(),
                 note: panel.note.clone().into(),
                 wide: panel.wide,
-                row: slot_row,
-                col: slot_col,
+                row: slot.0,
+                col: slot.1,
                 span,
             }
         })
@@ -145,8 +137,6 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
         step: 1,
         selected: 0,
         options: Default::default(),
-        longest: 0,
-        count: 0,
         setting: -1,
         swatch: slint::Color::from_argb_u8(0, 0, 0, 0),
         rows: Default::default(),
@@ -173,12 +163,6 @@ fn convert_block(panel: i32, block: &BlockVm) -> UiBlock {
                 .iter()
                 .map(|option| option.as_str().into())
                 .collect();
-            out.longest = options
-                .iter()
-                .map(|option| option.chars().count())
-                .max()
-                .unwrap_or(0) as i32;
-            out.count = options.len() as i32;
             out.options = model(options);
         }
         BlockVm::Slider {
@@ -598,6 +582,36 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_without_a_partner_takes_the_whole_row() {
+        let slots = |wide: &[bool]| -> Vec<(i32, i32, i32)> {
+            let mut device = bundle().devices.remove(0);
+            let panel = device.panels[0].clone();
+            device.panels = wide
+                .iter()
+                .map(|wide| {
+                    let mut panel = panel.clone();
+                    panel.wide = *wide;
+                    panel
+                })
+                .collect();
+            panels(&device)
+                .iter()
+                .map(|panel| (panel.row, panel.col, panel.span))
+                .collect()
+        };
+        assert_eq!(slots(&[false, false]), [(0, 0, 1), (0, 1, 1)]);
+        assert_eq!(slots(&[false, true]), [(0, 0, 2), (1, 0, 2)]);
+        assert_eq!(
+            slots(&[false, false, false]),
+            [(0, 0, 1), (0, 1, 1), (1, 0, 2)]
+        );
+        assert_eq!(
+            slots(&[true, false, false, true]),
+            [(0, 0, 2), (1, 0, 1), (1, 1, 1), (2, 0, 2)]
+        );
+    }
+
+    #[test]
     fn module_rows_carry_version_abi_and_state() {
         let bundle = bundle();
         let rows = modules(&bundle.modules);
@@ -614,7 +628,6 @@ mod tests {
         };
         let converted = convert_block(0, &block);
         assert_eq!(converted.kind, BLOCK_CHIPS);
-        assert_eq!(converted.count, 6);
         assert_eq!(converted.selected, 5);
         assert_eq!(slint::Model::row_count(&converted.options), 6);
         assert_eq!(

@@ -3,8 +3,8 @@
 #
 # For each [[device]]: flatten the photo onto white, trace it with
 # tools/trace/trace.py, clean it with tools/wireframes/filter.py, and write
-# the SVG into the module's wireframes directory. Afterwards the muted/accent
-# copies used by the app and design/wireframes.html are regenerated, and the
+# the SVG into the module's wireframes directory. Afterwards the copies
+# used by the app and design/wireframes.html are regenerated, and the
 # hand-drawn generic fallbacks are rewritten.
 #
 #   tools/wireframes/build.sh [--photos DIR] [--config FILE] [--only ID]... [--no-generic]
@@ -116,8 +116,7 @@ while IFS=$'\t' read -r id app photo out width tol blur detail minlen erode ffla
     echo "   traced $(count_paths "$TMP/$id.svg") paths, kept $(count_paths "$ROOT/$out") -> $out"
     if [ -n "$app" ]; then
         dest="$ROOT/crates/app/ui/wireframes"
-        sed 's/currentColor/#6B7480/' "$ROOT/$out" > "$dest/$app-muted.svg"
-        sed 's/currentColor/#D9A441/' "$ROOT/$out" > "$dest/$app-accent.svg"
+        sed 's/currentColor/#6B7480/' "$ROOT/$out" > "$dest/$app.svg"
     fi
     built=$((built + 1))
 done <<< "$ROWS"
@@ -137,8 +136,7 @@ if [ "$GENERIC" -eq 1 ] && [ ${#ONLY[@]} -eq 0 ]; then
         "logitech-hidpp/wireframes/generic/headset.svg:generic-headset"; do
         src="$ROOT/modules/${pair%%:*}"
         name="${pair##*:}"
-        sed 's/currentColor/#6B7480/' "$src" > "$dest/$name-muted.svg"
-        sed 's/currentColor/#D9A441/' "$src" > "$dest/$name-accent.svg"
+        sed 's/currentColor/#6B7480/' "$src" > "$dest/$name.svg"
     done
 fi
 

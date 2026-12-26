@@ -12,7 +12,7 @@ tools/wireframes/build.sh --only g512
 
 | File | Role |
 | --- | --- |
-| `devices.toml` | One `[[device]]` per traced device: `id`, `photo`, `out`, `width`, `tol`, `blur`, `detail`, `min_path_length`, `erode`, plus `app` (name of the muted/accent copies) and an optional `filter` table of `filter.py` flags. |
+| `devices.toml` | One `[[device]]` per traced device: `id`, `photo`, `out`, `width`, `tol`, `blur`, `detail`, `min_path_length`, `erode`, plus `app` (name of the app's copy) and an optional `filter` table of `filter.py` flags. |
 | `build.sh` | Flatten, trace, filter, write; then app copies, generic fallbacks and the contact sheet. |
 | `filter.py` | Deterministic cleaner for traced SVGs. `filter.py --help` lists the flags. |
 | `overlays.py` | Hand-drawn clean interior lines per device (key grid, seams, screen), in viewBox units. |
@@ -53,8 +53,8 @@ Take photos yourself, or use vendor images as shape references only; see
 
    Paths shorter than 2 units are never written; coordinates are rounded to
    0.1.
-4. Writes `out`, then writes `crates/app/ui/wireframes/<app>-muted.svg` and
-   `<app>-accent.svg`.
+4. Writes `out`, then writes `crates/app/ui/wireframes/<app>.svg`. The app
+   recolours the strokes itself.
 
 The output is deterministic: same photo and flags, same bytes.
 

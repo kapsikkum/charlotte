@@ -102,3 +102,5 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", TAG+="uaccess"
 ## License
 
 MIT for the core. Modules are independent and may carry their own licence.
+The bundled Inter typeface is under the SIL Open Font License 1.1, see
+`crates/app/ui/fonts/`.

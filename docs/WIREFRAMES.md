@@ -70,7 +70,7 @@ the app copies). For each entry `build.sh`:
    `tools/wireframes/overlays.py`, and writes smooth Bezier strokes (thresholds
    in `tools/wireframes/README.md`);
 4. writes the SVG into the module's `wireframes/` directory and refreshes the
-   muted and accent copies in `crates/app/ui/wireframes/`.
+   app's copy in `crates/app/ui/wireframes/`.
 
 Afterwards it rewrites the generic fallbacks and regenerates the inline copies
 in `design/wireframes.html`. If numpy, Pillow, ImageMagick, potrace or
