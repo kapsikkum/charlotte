@@ -13,5 +13,7 @@ fn main_slint_compiles_headlessly() {
     unsafe {
         std::env::set_var("OUT_DIR", &out);
     }
-    slint_build::compile("ui/main.slint").expect("ui/main.slint must compile");
+    // The style build.rs pins.
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".to_owned());
+    slint_build::compile_with_config("ui/main.slint", config).expect("ui/main.slint must compile");
 }

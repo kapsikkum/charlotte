@@ -1,4 +1,7 @@
-// Colours shared by the main window and the editor overlays.
+// Colours and type shared by the main window and the editor overlays.
+
+// Inter ships with the app, so text looks the same on every system.
+import "fonts/InterVariable.ttf";
 
 export global Palette {
     in-out property <color> bg: #16181C;
@@ -15,4 +18,8 @@ export global Palette {
     in-out property <color> accent-hi: #F6D27A;
     in-out property <color> danger: #E5484D;
     in-out property <color> ok: #7FB069;
+}
+
+export global Type {
+    out property <string> family: "Inter Variable";
 }
