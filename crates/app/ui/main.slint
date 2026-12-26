@@ -779,15 +779,15 @@ component WarningBanner inherits Rectangle {
 // where they are drawn.
 global Art {
     public pure function source(art: int) -> image {
-        return art == 0 ? @image-url("wireframes/blade-muted.svg")
-            : art == 1 ? @image-url("wireframes/g512-muted.svg")
-            : art == 2 ? @image-url("wireframes/g502-muted.svg")
-            : art == 3 ? @image-url("wireframes/g933-muted.svg")
-            : art == 4 ? @image-url("wireframes/generic-laptop-muted.svg")
-            : art == 5 ? @image-url("wireframes/generic-keyboard-muted.svg")
-            : art == 6 ? @image-url("wireframes/generic-mouse-muted.svg")
-            : art == 7 ? @image-url("wireframes/generic-headset-muted.svg")
-            : @image-url("wireframes/generic-microphone-muted.svg");
+        return art == 0 ? @image-url("wireframes/blade.svg")
+            : art == 1 ? @image-url("wireframes/g512.svg")
+            : art == 2 ? @image-url("wireframes/g502.svg")
+            : art == 3 ? @image-url("wireframes/g933.svg")
+            : art == 4 ? @image-url("wireframes/generic-laptop.svg")
+            : art == 5 ? @image-url("wireframes/generic-keyboard.svg")
+            : art == 6 ? @image-url("wireframes/generic-mouse.svg")
+            : art == 7 ? @image-url("wireframes/generic-headset.svg")
+            : @image-url("wireframes/generic-microphone.svg");
     }
 
     // Widest each piece is drawn, so devices keep their relative sizes.
