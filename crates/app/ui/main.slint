@@ -1967,19 +1967,6 @@ component AboutView inherits Rectangle {
             }
         }
     }
-    if MacroEd.open : MacroEditor {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-    if PickerState.open : ActionPicker {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
-
 }
 
 // System tray icon. Slint backs this with ksni (StatusNotifierItem) on
@@ -2076,6 +2063,15 @@ export component AppWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(event) => {
+            // An open editor owns the keyboard: Escape closes it, and no
+            // shortcut changes the page behind it.
+            if (MacroEd.open || PickerState.open) {
+                if (event.text == Key.Escape) {
+                    if (MacroEd.open) { MacroEd.close(); } else { PickerState.close(); }
+                    return accept;
+                }
+                return reject;
+            }
             if (event.text == Key.Escape) {
                 if (root.view == 4) {
                     root.back();
@@ -2281,5 +2277,18 @@ export component AppWindow inherits Window {
         }
     }
 
+        // Editors cover the whole window, so they work from any page.
+        if MacroEd.open : MacroEditor {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
+        if PickerState.open : ActionPicker {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
     }
 }
