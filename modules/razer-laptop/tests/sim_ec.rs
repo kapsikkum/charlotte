@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use librazer::packet::Packet;
-use librazer::sim::{Model, SimTransport};
+use librazer::sim::{Model, SimTransport, Support};
 use librazer::transport::HidTransport;
 use librazer::types::BatteryCare;
 use razer_laptop::ec::{Profile, RealEc};
@@ -39,7 +39,13 @@ impl HidTransport for Shared {
 }
 
 fn module_and_sim() -> (Module, Arc<SimTransport>) {
-    let model = Model::from_json(FIXTURE).expect("fixture parses");
+    module_and_sim_from(Model::from_json(FIXTURE).expect("fixture parses"))
+}
+
+/// Same wiring over a mutated copy of the fixture model. The mutations are
+/// still synthetic: they model an EC that answers 0x05 for an optional
+/// command, or holds a wire perf mode this module reads but never offers.
+fn module_and_sim_from(model: Model) -> (Module, Arc<SimTransport>) {
     let descriptor = librazer::sim::catalogued(&model).expect("RZ09-0421N is catalogued");
     let profile = Profile::from_descriptor(descriptor);
     let sim = Arc::new(SimTransport::new(model));
@@ -47,6 +53,18 @@ fn module_and_sim() -> (Module, Arc<SimTransport>) {
     let mut module = Module::with_ec(Box::new(ec));
     module.set_min_poll_interval(Duration::from_millis(1));
     (module, sim)
+}
+
+fn fixture_model() -> Model {
+    Model::from_json(FIXTURE).expect("fixture parses")
+}
+
+fn set_support(model: &mut Model, command: u16, support: Support) {
+    for rule in &mut model.rules {
+        if rule.command == command {
+            rule.support = support;
+        }
+    }
 }
 
 fn handle(module: &mut Module, request: &str) -> serde_json::Value {
@@ -107,6 +125,10 @@ fn read_maps_simulated_registers_to_state_and_sensors() {
     assert_eq!(response["state"]["temp.gpu"], json!(48));
     assert_eq!(response["state"]["power.source"], json!("main"));
     assert_eq!(response["state"]["power.charger_w"], json!(230));
+    // Performance (not Custom) hides boost; Auto hides the manual set point.
+    for key in ["perf.cpu_boost", "perf.gpu_boost", "fan.rpm"] {
+        assert!(response["state"].get(key).is_none(), "{key} must be absent");
+    }
 
     let sensors = response["sensors"].as_array().unwrap();
     let ids: Vec<&str> = sensors.iter().map(|s| s["id"].as_str().unwrap()).collect();
@@ -175,6 +197,20 @@ fn apply_writes_then_reports_the_read_back_value() {
         r#"{"op":"apply","id":"razer-028a","key":"light.logo","value":"breathing"}"#,
     );
     assert_eq!(logo["actual"], json!("breathing"));
+
+    let effect_off = handle(
+        &mut module,
+        r#"{"op":"apply","id":"razer-028a","key":"light.effect","value":"off"}"#,
+    );
+    assert_eq!(effect_off["actual"], json!("off"));
+
+    // Logo Off is a power write only (no mode write); the read-back must
+    // still name it rather than the stale static/breathing mode register.
+    let logo_off = handle(
+        &mut module,
+        r#"{"op":"apply","id":"razer-028a","key":"light.logo","value":"off"}"#,
+    );
+    assert_eq!(logo_off["actual"], json!("off"));
 }
 
 #[test]
@@ -216,6 +252,14 @@ fn invalid_requests_are_rejected_or_unsupported_as_the_protocol_says() {
         r#"{"op":"apply","id":"razer-028a","key":"perf.cpu_boost","value":"high"}"#,
     );
     assert_eq!(boost_outside_custom["error"]["code"], json!("rejected"));
+
+    // The fixture starts in Auto: a legal RPM is still rejected until
+    // manual fan mode is on.
+    let rpm_in_auto = handle(
+        &mut module,
+        r#"{"op":"apply","id":"razer-028a","key":"fan.rpm","value":3800}"#,
+    );
+    assert_eq!(rpm_in_auto["error"]["code"], json!("rejected"));
 }
 
 #[test]
@@ -244,6 +288,88 @@ fn events_report_a_change_and_otherwise_time_out() {
     assert_eq!(events[0]["kind"], json!("battery"));
     assert_eq!(events[0]["data"]["key"], json!("battery.limit"));
     assert_eq!(events[0]["data"]["value"], json!(65));
+}
+
+#[test]
+fn not_supported_optional_probes_hide_their_readouts() {
+    let mut model = fixture_model();
+    // Temperatures (0x0d85), power source (0x078c) and fan tachometers
+    // (0x0d88) exist in the fixture; model an EC that lacks all three.
+    for command in [0x0d85, 0x078c, 0x0d88] {
+        set_support(&mut model, command, Support::NotSupported);
+    }
+    let (mut module, sim) = module_and_sim_from(model);
+
+    let enumerated = handle(&mut module, r#"{"op":"enumerate"}"#);
+    let device = &enumerated["devices"][0];
+    for key in [
+        "temp.cpu",
+        "temp.gpu",
+        "power.source",
+        "power.charger_w",
+        "fan1.rpm",
+        "fan2.rpm",
+    ] {
+        assert!(
+            device["settings"].get(key).is_none(),
+            "{key} must be hidden"
+        );
+    }
+    // Panels survive on their remaining keys; no empty panel is emitted.
+    let panels: Vec<&str> = device["panels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(panels, ["performance", "fans", "lighting", "battery"]);
+
+    let response = handle(&mut module, r#"{"op":"read","id":"razer-028a"}"#);
+    assert_eq!(response["state"]["perf.mode"], json!("performance"));
+    assert_eq!(response["state"]["battery.limit"], json!(80));
+    assert!(response["sensors"].as_array().unwrap().is_empty());
+    assert!(
+        sim.gaps().is_empty(),
+        "unmodeled commands: {:?}",
+        sim.gaps()
+    );
+}
+
+#[test]
+fn not_supported_required_read_is_unsupported_not_a_snapshot() {
+    let mut model = fixture_model();
+    set_support(&mut model, 0x0d82, Support::NotSupported);
+    let (mut module, _) = module_and_sim_from(model);
+
+    let response = handle(&mut module, r#"{"op":"read","id":"razer-028a"}"#);
+    assert_eq!(response["error"]["code"], json!("unsupported"));
+}
+
+#[test]
+fn wire_perf_modes_6_and_7_are_named_on_read_but_never_offered() {
+    for (wire, name) in [(6u8, "battery"), (7u8, "hyperboost")] {
+        let mut model = fixture_model();
+        model.state.perf_mode = [wire, wire];
+        let (mut module, _) = module_and_sim_from(model);
+
+        let enumerated = handle(&mut module, r#"{"op":"enumerate"}"#);
+        let options: Vec<&str> = enumerated["devices"][0]["settings"]["perf.mode"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(options, ["balanced", "performance", "custom", "silent"]);
+
+        let read = handle(&mut module, r#"{"op":"read","id":"razer-028a"}"#);
+        assert_eq!(read["state"]["perf.mode"], json!(name));
+
+        let write = handle(
+            &mut module,
+            &format!(r#"{{"op":"apply","id":"razer-028a","key":"perf.mode","value":"{name}"}}"#),
+        );
+        assert_eq!(write["error"]["code"], json!("rejected"));
+    }
 }
 
 #[test]
