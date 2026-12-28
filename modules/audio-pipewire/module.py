@@ -726,6 +726,23 @@ class KrakenAudio:
             self.sys.remove(pid_path)
             raise Reject("busy", f"the equaliser did not start; see {log}")
 
+    def set_default_sink(self, node_id, name):
+        """Make `name` the default sink; True when the read-back agrees.
+
+        `wpctl set-default` writes the session's `default` metadata. Inside a
+        Flatpak, PipeWire gives the app restricted permissions, so that write
+        is silently ignored (exit 0, nothing changes). `pactl` goes through
+        pipewire-pulse, which runs on the host with full permissions, so it is
+        the fallback when the read-back shows the first write did not land.
+        """
+        self.sys.run(["wpctl", "set-default", str(node_id)])
+        if self.default_sink_name() == name:
+            return True
+        rc, _ = self.sys.run(["pactl", "set-default-sink", name])
+        if rc != 0:
+            return False
+        return bool(self.wait_for(lambda: self.default_sink_name() == name, 1.0))
+
     def restore_default(self):
         """Undo `eq.route`. Does nothing unless the equaliser is the current default.
 
@@ -747,7 +764,7 @@ class KrakenAudio:
                         and props.get("media.class") == "Audio/Sink"):
                     node_id = obj["id"]
         if node_id is not None:
-            self.sys.run(["wpctl", "set-default", str(node_id)])
+            self.set_default_sink(node_id, target)
         else:
             # Naming the equaliser's id clears only the audio-sink default.
             self.sys.run(["wpctl", "clear-default", str(eq[0])])
@@ -828,7 +845,14 @@ class KrakenAudio:
             current = self.default_sink_name()
             if current != EQ_NODE:
                 self.set_previous_default(current)
-                self.sys.run(["wpctl", "set-default", str(eq[0])])
+                if not self.set_default_sink(eq[0], EQ_NODE):
+                    self.set_previous_default(None)
+                    raise Reject(
+                        "rejected",
+                        "could not make the equaliser the default output: "
+                        "PipeWire ignored wpctl and pactl was unavailable or "
+                        "refused (Flatpak builds need the pulseaudio socket)",
+                    )
         else:
             self.restore_default()
         return self.default_sink_name() == EQ_NODE

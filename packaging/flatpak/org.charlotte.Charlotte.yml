@@ -11,6 +11,10 @@ finish-args:
   - --socket=fallback-x11
   # Audio module: talk to the user's PipeWire, nothing else on the host.
   - --filesystem=xdg-run/pipewire-0
+  # PipeWire ignores default-sink changes from sandboxed clients, so the
+  # "System audio through EQ" toggle sets the default with `pactl`, which goes
+  # through the host's pipewire-pulse.
+  - --socket=pulseaudio
   - --filesystem=xdg-config/charlotte:create
   - --filesystem=xdg-data/charlotte:create
 build-options:

@@ -48,6 +48,9 @@ class FakeSystem:
         self.kraken_name = KRAKEN
         self.missing_pipewire = False
         self.extra_procs = {}
+        # Flatpak sandbox: PipeWire ignores metadata writes from wpctl.
+        self.sandboxed = False
+        self.has_pactl = True
 
     # nodes: 118 Kraken, 119 other sink, 200 eq
     def ids(self):
@@ -64,7 +67,15 @@ class FakeSystem:
             return self.amixer(argv[1:])
         if cmd == "pw-cli":
             return self.pw_cli(argv[1:])
+        if cmd == "pactl" and self.has_pactl:
+            return self.pactl(argv[1:])
         return 127, ""
+
+    def pactl(self, args):
+        if args[0] == "set-default-sink" and args[1] in self.ids().values():
+            self.default = args[1]
+            return 0, ""
+        return 1, ""
 
     def dump(self):
         nodes = [
@@ -125,7 +136,8 @@ class FakeSystem:
         if args[0] == "inspect":
             return 0, f'id 1, type PipeWire:Interface:Node\n  * node.name = "{self.default}"\n'
         if args[0] == "set-default":
-            self.default = self.ids()[int(args[1])]
+            if not self.sandboxed:
+                self.default = self.ids()[int(args[1])]
             return 0, ""
         if args[0] == "clear-default":
             # WirePlumber then picks a default by its own priority rules.
@@ -465,6 +477,38 @@ class RouteSafety(unittest.TestCase):
         fresh = mod.KrakenAudio(fake)
         apply(fresh, "eq.enabled", False)
         self.assertEqual(fake.default, OTHER)
+
+
+class SandboxedRoute(unittest.TestCase):
+    """Inside a Flatpak, `wpctl set-default` exits 0 but changes nothing."""
+
+    def enable(self, **attrs):
+        fake, device = make()
+        for key, value in attrs.items():
+            setattr(fake, key, value)
+        apply(device, "eq.enabled", True)
+        fake.default = OTHER
+        return fake, device
+
+    def test_route_falls_back_to_pactl_and_restores_with_it(self):
+        fake, device = self.enable(sandboxed=True)
+        self.assertTrue(apply(device, "eq.route", True)["actual"])
+        self.assertEqual(fake.default, mod.EQ_NODE)
+        self.assertIn(["pactl", "set-default-sink", mod.EQ_NODE], fake.calls)
+        self.assertFalse(apply(device, "eq.route", False)["actual"])
+        self.assertEqual(fake.default, OTHER)
+        self.assertIn(["pactl", "set-default-sink", OTHER], fake.calls)
+
+    def test_pactl_is_not_used_when_wpctl_works(self):
+        fake, device = self.enable()
+        self.assertTrue(apply(device, "eq.route", True)["actual"])
+        self.assertFalse([c for c in fake.calls if c[0] == "pactl"])
+
+    def test_route_is_rejected_when_neither_path_works(self):
+        fake, device = self.enable(sandboxed=True, has_pactl=False)
+        self.assertEqual(apply_error(device, "eq.route", True), "rejected")
+        self.assertEqual(fake.default, OTHER)
+        self.assertNotIn(f"/run/test/{mod.EQ_PREVIOUS_DEFAULT_NAME}", fake.files)
 
 
 class StateDir(unittest.TestCase):
