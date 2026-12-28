@@ -142,7 +142,8 @@ class FakeSystem:
         if args[0] == "clear-default":
             # WirePlumber then picks a default by its own priority rules.
             assert int(args[1]) == 200, "must name the EQ node so only the sink default is cleared"
-            self.default = OTHER
+            if not self.sandboxed:
+                self.default = OTHER
             return 0, ""
         return 1, ""
 
@@ -498,6 +499,14 @@ class SandboxedRoute(unittest.TestCase):
         self.assertFalse(apply(device, "eq.route", False)["actual"])
         self.assertEqual(fake.default, OTHER)
         self.assertIn(["pactl", "set-default-sink", OTHER], fake.calls)
+
+    def test_route_off_works_without_a_remembered_default(self):
+        # The session remembers the equaliser as the configured default, so it
+        # is already routed when it starts and nothing was saved to go back to.
+        fake, device = self.enable(sandboxed=True)
+        fake.default = mod.EQ_NODE
+        self.assertFalse(apply(device, "eq.route", False)["actual"])
+        self.assertEqual(fake.default, KRAKEN)
 
     def test_pactl_is_not_used_when_wpctl_works(self):
         fake, device = self.enable()

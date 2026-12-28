@@ -748,7 +748,8 @@ class KrakenAudio:
 
         Goes back to the sink that was the default before routing (remembered on
         disk). If that is unknown or gone it clears the sink default so WirePlumber
-        picks its own, and never makes the headset the default on its own.
+        picks its own. The headset is only made the default when that clear is
+        ignored (Flatpak), because audio would otherwise stay on the equaliser.
         """
         eq = self.find_eq()
         if self.default_sink_name() != EQ_NODE or eq is None:
@@ -768,6 +769,12 @@ class KrakenAudio:
         else:
             # Naming the equaliser's id clears only the audio-sink default.
             self.sys.run(["wpctl", "clear-default", str(eq[0])])
+            sink = self.find_sink()
+            if self.default_sink_name() == EQ_NODE and sink is not None:
+                # A sandbox ignores clear-default too, and pactl cannot clear.
+                # The equaliser already plays into this sink, so naming it is
+                # the closest to "just take the equaliser out of the path".
+                self.set_default_sink(sink["id"], sink["name"])
         self.set_previous_default(None)
 
     def stop_eq(self):
