@@ -13,6 +13,10 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   - --filesystem=xdg-config/charlotte:create
   - --filesystem=xdg-data/charlotte:create
+  # Tray icon: the StatusNotifierItem backend registers with this watcher.
+  # Without it the icon never appears, and the app (which starts minimised
+  # by default) would have no way to show its window.
+  - --talk-name=org.kde.StatusNotifierWatcher
 build-options:
   append-path: /run/build/charlotte/cargo/bin
   env:
