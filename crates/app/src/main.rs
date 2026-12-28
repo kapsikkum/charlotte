@@ -240,9 +240,18 @@ impl Bridge {
     /// against the current view, at click time.
     fn identity(&self, device: i32, setting: i32) -> Option<(String, String, String)> {
         let view = self.view.borrow();
-        let vm = view.bundle.device(device as usize)?;
-        let setting = vm.settings.get(setting as usize)?;
-        Some((vm.module.clone(), vm.id.clone(), setting.key.clone()))
+        let setting = view
+            .bundle
+            .device(device as usize)?
+            .settings
+            .get(setting as usize)?;
+        // The setting's own owner, not the card's: a merged card shows
+        // settings from more than one module.
+        Some((
+            setting.module.clone(),
+            setting.device_id.clone(),
+            setting.key.clone(),
+        ))
     }
 
     fn send(&self, ui: &AppWindow, command: worker::Command) {

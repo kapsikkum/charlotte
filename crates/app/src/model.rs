@@ -114,6 +114,12 @@ pub struct SettingVm {
     pub panel: usize,
     /// Human label used in inline messages.
     pub label: String,
+    /// Module that owns this setting. Usually the card's own module; after
+    /// two modules' cards for one physical device are merged, settings keep
+    /// their own owner so writes go to the module that declared them.
+    pub module: String,
+    /// Device id inside [`Self::module`].
+    pub device_id: String,
 }
 
 /// Fixed widget vocabulary from PLAN 3.4. Every interactive block carries the
@@ -246,6 +252,9 @@ pub struct PanelVm {
 pub struct DeviceVm {
     /// Index into the host-side record list. Not shown in the UI.
     pub record: usize,
+    /// Every host record shown on this card: just [`Self::record`] unless
+    /// cards from several modules were merged. Not shown in the UI.
+    pub records: Vec<usize>,
     pub index: usize,
     pub module: String,
     pub id: String,
@@ -308,6 +317,7 @@ impl Bundle {
     /// honest empty state and produces an empty device list.
     pub fn build(modules: Vec<ModuleVm>, devices: Vec<DeviceInput>) -> Self {
         let mut vms: Vec<DeviceVm> = devices.iter().map(device_vm).collect();
+        vms = merge_across_modules(vms);
         vms.sort_by(|a, b| {
             a.class
                 .rank()
@@ -381,6 +391,19 @@ pub fn module_status(modules: &[ModuleVm], devices: usize) -> String {
 // Live conversion
 // ---------------------------------------------------------------------------
 
+/// The class a module declares in `DeviceInfo.class`, when it is one the app
+/// knows. A declared class always beats the PID/model guess below.
+pub fn declared_class(class: Option<&str>) -> Option<DeviceClass> {
+    match class?.to_ascii_lowercase().as_str() {
+        "laptop" => Some(DeviceClass::Laptop),
+        "keyboard" => Some(DeviceClass::Keyboard),
+        "mouse" => Some(DeviceClass::Mouse),
+        "headset" => Some(DeviceClass::Headset),
+        "microphone" => Some(DeviceClass::Microphone),
+        _ => None,
+    }
+}
+
 /// Best-effort device class. Known PIDs win; otherwise the model string, then a
 /// keyboard fallback so unknown devices still get a sensible glyph.
 pub fn class_for(pid: u16, model: &str) -> DeviceClass {
@@ -400,6 +423,8 @@ pub fn class_for(pid: u16, model: &str) -> DeviceClass {
         DeviceClass::Mouse
     } else if name.contains("headset") || name.contains("headphone") {
         DeviceClass::Headset
+    } else if name.contains("microphone") {
+        DeviceClass::Microphone
     } else {
         DeviceClass::Keyboard
     }
@@ -458,7 +483,8 @@ pub fn module_vm(
 fn device_vm(input: &DeviceInput) -> DeviceVm {
     let info = &input.info;
     let snapshot = &input.snapshot;
-    let class = class_for(info.pid, &info.model);
+    let class =
+        declared_class(info.class.as_deref()).unwrap_or_else(|| class_for(info.pid, &info.model));
 
     let panels_in_order = ordered_panels(&info.panels);
     let mut settings: Vec<SettingVm> = Vec::new();
@@ -475,6 +501,8 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
                 key: key.clone(),
                 panel: panel_pos,
                 label: label_for(info.settings.get(key), key),
+                module: input.module_id.clone(),
+                device_id: info.id.clone(),
             });
         }
         panels.push(panel_vm(panel, &info.settings, snapshot, &setting_index));
@@ -498,6 +526,8 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
                 key: key.clone(),
                 panel: panel_pos,
                 label: label_for(info.settings.get(key), key),
+                module: input.module_id.clone(),
+                device_id: info.id.clone(),
             });
             let caps = info.settings.get(key).expect("key came from settings");
             blocks.extend(block_vms(
@@ -528,6 +558,7 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
 
     DeviceVm {
         record: input.record,
+        records: vec![input.record],
         index: 0,
         module: input.module_id.clone(),
         id: info.id.clone(),
@@ -552,6 +583,117 @@ fn device_vm(input: &DeviceInput) -> DeviceVm {
         panels,
         settings,
     }
+}
+
+impl BlockVm {
+    /// Move the setting index this block edits, used when several cards are
+    /// merged and the settings of the later ones follow the earlier ones.
+    fn shift_setting(&mut self, by: usize) {
+        match self {
+            Self::Chips { setting, .. }
+            | Self::Slider { setting, .. }
+            | Self::Toggle { setting, .. }
+            | Self::Matrix { setting, .. }
+            | Self::Zones { setting, .. }
+            | Self::Color { setting, .. }
+            | Self::Action { setting, .. }
+            | Self::Buttons { setting, .. }
+            | Self::Text { setting, .. }
+            | Self::ActionPick { setting, .. }
+            | Self::MacroSlot { setting, .. } => *setting += by,
+            Self::Readout { .. } => {}
+        }
+    }
+}
+
+/// Fold `other` into `base`: panels with the same id (or label) are
+/// concatenated, new panels are appended, and each setting keeps its own
+/// owner so reads and writes stay with the module that declared it.
+fn merge_cards(base: &mut DeviceVm, other: DeviceVm) {
+    let setting_offset = base.settings.len();
+    let mut panel_slot: Vec<usize> = Vec::new();
+    for mut panel in other.panels {
+        for block in &mut panel.blocks {
+            block.shift_setting(setting_offset);
+        }
+        let existing = base.panels.iter().position(|candidate| {
+            candidate.id == panel.id || candidate.label.eq_ignore_ascii_case(&panel.label)
+        });
+        match existing {
+            Some(at) => {
+                panel_slot.push(at);
+                let target = &mut base.panels[at];
+                target.blocks.extend(panel.blocks);
+                target.wide |= panel.wide;
+                if target.note.is_empty() {
+                    target.note = panel.note;
+                }
+            }
+            None => {
+                panel_slot.push(base.panels.len());
+                base.panels.push(panel);
+            }
+        }
+    }
+    for mut setting in other.settings {
+        setting.panel = panel_slot.get(setting.panel).copied().unwrap_or(0);
+        base.settings.push(setting);
+    }
+    base.records.extend(other.records);
+    if base.firmware.is_empty() {
+        base.firmware = other.firmware;
+    }
+    if base.battery.is_none() {
+        base.battery = other.battery;
+    }
+    if base.conflict.is_none() {
+        base.conflict = other.conflict;
+    }
+    if base.wireframe_image.is_none() {
+        base.wireframe_image = other.wireframe_image;
+    }
+    base.summary = base
+        .panels
+        .iter()
+        .map(|panel| panel.label.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" · ");
+}
+
+/// Merge cards that are the same physical device seen through different
+/// modules: same vendor and USB product id, one unit per module. Two units
+/// from the *same* module are never merged, and neither is any product id that
+/// is ambiguous (a module reporting it twice), since there is then no telling
+/// which unit pairs with which.
+fn merge_across_modules(cards: Vec<DeviceVm>) -> Vec<DeviceVm> {
+    let key = |card: &DeviceVm| (card.vendor.trim().to_ascii_lowercase(), card.pid);
+    let mut per_key: BTreeMap<(String, u16), BTreeMap<String, usize>> = BTreeMap::new();
+    for card in &cards {
+        *per_key
+            .entry(key(card))
+            .or_default()
+            .entry(card.module.clone())
+            .or_default() += 1;
+    }
+    let mergeable = |card: &DeviceVm| {
+        card.pid != 0
+            && per_key
+                .get(&key(card))
+                .is_some_and(|modules| modules.len() > 1 && modules.values().all(|n| *n == 1))
+    };
+    let mut out: Vec<DeviceVm> = Vec::new();
+    for card in cards {
+        if mergeable(&card)
+            && let Some(base) = out
+                .iter_mut()
+                .find(|base| key(base) == key(&card) && mergeable(base))
+        {
+            merge_cards(base, card);
+            continue;
+        }
+        out.push(card);
+    }
+    out
 }
 
 fn ordered_panels(panels: &[Panel]) -> Vec<&Panel> {
@@ -2161,5 +2303,122 @@ mod tests {
         assert_eq!(VIEW_MODULES, 2);
         assert_eq!(VIEW_ABOUT, 3);
         assert_eq!(VIEW_DEVICE, 4);
+    }
+
+    #[test]
+    fn declared_class_wins_over_heuristics() {
+        assert_eq!(declared_class(Some("headset")), Some(DeviceClass::Headset));
+        assert_eq!(declared_class(Some("Mouse")), Some(DeviceClass::Mouse));
+        assert_eq!(
+            declared_class(Some("microphone")),
+            Some(DeviceClass::Microphone)
+        );
+        assert_eq!(declared_class(Some("hologram")), None);
+        assert_eq!(declared_class(None), None);
+        // A Kraken-like unknown PID/model would guess keyboard without the hint.
+        assert_eq!(class_for(0x056d, "Kraken V4 X"), DeviceClass::Keyboard);
+        assert_eq!(class_for(0x0015, "USB Microphone"), DeviceClass::Microphone);
+
+        let mut headset = card(0, "audio", "kraken", "Razer", "Kraken V4 X", 0x056d);
+        headset.info.class = Some("headset".to_owned());
+        let bundle = Bundle::build(Vec::new(), vec![headset]);
+        assert_eq!(bundle.devices[0].class, DeviceClass::Headset);
+        assert_eq!(bundle.devices[0].wireframe, Wireframe::GenericHeadset);
+    }
+
+    fn card(
+        record: usize,
+        module: &str,
+        id: &str,
+        vendor: &str,
+        model: &str,
+        pid: u16,
+    ) -> DeviceInput {
+        let mut info = info(
+            id,
+            model,
+            pid,
+            vec![panel_of("lighting", &["light.brightness"])],
+            vec![("light.brightness", caps_slider())],
+        );
+        info.vendor = vendor.to_owned();
+        DeviceInput {
+            record,
+            module_id: module.to_owned(),
+            info,
+            snapshot: Snapshot::default(),
+            conflict: None,
+            wireframe: None,
+        }
+    }
+
+    #[test]
+    fn the_same_product_from_two_modules_becomes_one_card() {
+        let mut audio = card(0, "audio", "audio-dev", "Acme", "Foo X", 0x56d);
+        audio.info.panels = vec![panel_of("audio", &["light.brightness"])];
+        let mut light = card(1, "light", "light-dev", "Acme", "Foo X", 0x56d);
+        light.info.panels = vec![
+            panel_of("lighting", &["light.brightness"]),
+            panel_of("audio", &["light.brightness"]),
+        ];
+        let bundle = Bundle::build(Vec::new(), vec![audio, light]);
+        assert_eq!(bundle.devices.len(), 1);
+        let merged = &bundle.devices[0];
+        assert_eq!(merged.records, [0, 1]);
+        // Panels with the same id join; new ones are added.
+        let ids: Vec<&str> = merged
+            .panels
+            .iter()
+            .map(|panel| panel.id.as_str())
+            .collect();
+        assert_eq!(ids, ["audio", "lighting"]);
+        assert_eq!(merged.panels[0].blocks.len(), 2);
+        // Every block edits a setting owned by the module that declared it.
+        let owner_of = |panel: usize, block: usize| match &merged.panels[panel].blocks[block] {
+            BlockVm::Slider { setting, .. } => {
+                let setting = &merged.settings[*setting];
+                (setting.module.as_str(), setting.device_id.as_str())
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(owner_of(0, 0), ("audio", "audio-dev"));
+        assert_eq!(owner_of(0, 1), ("light", "light-dev"));
+        assert_eq!(owner_of(1, 0), ("light", "light-dev"));
+        for setting in &merged.settings {
+            assert!(setting.panel < merged.panels.len());
+        }
+    }
+
+    #[test]
+    fn identical_units_from_one_module_never_merge() {
+        let one = card(0, "mice", "m1", "Acme", "Mouse", 0x1234);
+        let two = card(1, "mice", "m2", "Acme", "Mouse", 0x1234);
+        let bundle = Bundle::build(Vec::new(), vec![one, two]);
+        assert_eq!(bundle.devices.len(), 2);
+        assert!(
+            bundle
+                .devices
+                .iter()
+                .all(|device| device.records.len() == 1)
+        );
+    }
+
+    #[test]
+    fn ambiguous_pairings_and_different_products_stay_separate() {
+        // Two units in one module plus one in another: no way to pair them.
+        let cards = vec![
+            card(0, "a", "a1", "Acme", "Mouse", 0x1234),
+            card(1, "a", "a2", "Acme", "Mouse", 0x1234),
+            card(2, "b", "b1", "Acme", "Mouse", 0x1234),
+        ];
+        assert_eq!(Bundle::build(Vec::new(), cards).devices.len(), 3);
+        // Same pid, different vendor; and pid 0 (unknown) never merges.
+        let cards = vec![
+            card(0, "a", "a1", "Acme", "Mouse", 0x1234),
+            card(1, "b", "b1", "Other", "Mouse", 0x1234),
+            card(2, "c", "c1", "Acme", "Thing", 0),
+            card(3, "d", "d1", "Acme", "Thing", 0),
+        ];
+        assert_eq!(Bundle::build(Vec::new(), cards).devices.len(), 4);
     }
 }
