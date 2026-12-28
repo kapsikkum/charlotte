@@ -51,11 +51,12 @@ pub fn tray_poll_interval(poll_tray_ms: u64) -> Duration {
 /// Whether a tray icon can be shown on this platform/session.
 ///
 /// - Windows and macOS: the native shell tray always exists.
-/// - Linux/BSD: the StatusNotifierItem backend talks to the session bus,
-///   so require a session-bus address (or the default
-///   `$XDG_RUNTIME_DIR/bus` socket) to be present. This is a heuristic:
-///   a session bus without a StatusNotifierWatcher still yields no icon,
-///   but no session bus at all (SSH, headless) definitely yields none.
+/// - Linux/BSD: the StatusNotifierItem backend registers with
+///   `org.kde.StatusNotifierWatcher` on the session bus. Require a session
+///   bus *and* an owner for that name. A bus alone is not enough: inside a
+///   Flatpak without `--talk-name=org.kde.StatusNotifierWatcher`, or on a
+///   desktop with no tray host, registration fails, and starting hidden
+///   would leave a running process with no window and no icon.
 /// - Anything else: no backend compiled in.
 pub fn tray_available() -> bool {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -72,7 +73,7 @@ pub fn tray_available() -> bool {
             std::env::var_os("XDG_RUNTIME_DIR")
                 .map(|dir| Path::new(&dir).join("bus").exists())
                 .unwrap_or(false),
-        )
+        ) && status_notifier_watcher_present()
     }
     #[cfg(not(any(
         target_os = "windows",
@@ -85,6 +86,30 @@ pub fn tray_available() -> bool {
     {
         false
     }
+}
+
+/// Bus name the StatusNotifierItem backend registers with.
+#[cfg(all(
+    unix,
+    not(any(target_os = "windows", target_os = "macos", target_os = "android"))
+))]
+const STATUS_NOTIFIER_WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
+/// Whether the session bus has an owner for [`STATUS_NOTIFIER_WATCHER`]
+/// that this process can see. Any error (no bus, name not visible, call
+/// refused by a sandbox proxy) counts as "no tray".
+#[cfg(all(
+    unix,
+    not(any(target_os = "windows", target_os = "macos", target_os = "android"))
+))]
+fn status_notifier_watcher_present() -> bool {
+    let check = || -> zbus::Result<bool> {
+        let connection = zbus::blocking::Connection::session()?;
+        let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
+        let name = zbus::names::BusName::try_from(STATUS_NOTIFIER_WATCHER)?;
+        Ok(bus.name_has_owner(name)?)
+    };
+    check().unwrap_or(false)
 }
 
 /// Session-bus presence from the two signals zbus would consult.

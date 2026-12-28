@@ -725,6 +725,7 @@ dependencies = [
  "slint",
  "slint-build",
  "toml 0.9.12+spec-1.1.0",
+ "zbus",
 ]
 
 [[package]]
