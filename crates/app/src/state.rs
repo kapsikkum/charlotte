@@ -340,8 +340,11 @@ impl State {
 
     /// Device read error worth showing on the device page, if any.
     pub fn record_error(&self, device_index: usize) -> Option<String> {
-        let record = self.bundle.device(device_index)?.record;
-        self.records.get(record)?.read_error.clone()
+        let device = self.bundle.device(device_index)?;
+        device
+            .records
+            .iter()
+            .find_map(|record| self.records.get(*record)?.read_error.clone())
     }
 
     /// Change one persisted application setting.
