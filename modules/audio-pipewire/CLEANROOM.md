@@ -20,6 +20,7 @@ No source code was copied. The EQ band layout and presets are original choices.
 |---|---|---|
 | `output.volume`, `output.mute` | `wpctl set-volume`, `set-mute` on the Kraken sink node | `wpctl get-volume` |
 | `mic.volume`, `mic.mute` | `amixer cset name='Mic Capture Volume' / 'Mic Capture Switch'` | `amixer cget` |
+| `mic.boost`, only when a capture node exists | `wpctl set-volume -l 5.00` on the capture node | `wpctl get-volume` |
 | `sidetone.enabled`, `sidetone.volume` | `amixer cset name='Sidetone Playback Switch' / 'Sidetone Playback Volume'` | `amixer cget` |
 | `eq.enabled` | start/stop a detached `pipewire -c charlotte-audio-eq.conf` | `charlotte_eq` node present in `pw-dump` |
 | `eq.preset`, `eq.band.N` | `pw-cli set-param <node> Props { params = [ "eqN:Gain" x ] }` | `eqN:Gain` in the node's `Props.params` in `pw-dump` |
@@ -27,7 +28,8 @@ No source code was copied. The EQ band layout and presets are original choices.
 
 Why ALSA for the microphone: the headset's card profile is `output:analog-stereo`,
 so WirePlumber creates no capture node and `wpctl` has nothing to adjust. The USB
-mixer controls are the real hardware gain.
+mixer controls are the real hardware gain. The software boost needs a capture node,
+so it is hidden unless the card profile has an input.
 
 Mic volume is a percentage of the control's range (raw 0..7680, -30..0 dB).
 Sidetone is the raw step 0..42 (-64..-22 dB).
@@ -50,6 +52,7 @@ Verified on the real headset:
 
 Not verified:
 
+- The software boost, with or without a capture node. It is covered by tests only.
 - That the microphone gain audibly or measurably changes the captured level. Only the
   mixer control state was checked, not a recording.
 - That sidetone is audible at a given step.
@@ -81,6 +84,6 @@ Logging out or rebooting also removes the EQ.
 
 ## Tests
 
-`python3 -m unittest discover -s modules/audio-pipewire/tests` runs 23 tests against a
+`python3 -m unittest discover -s modules/audio-pipewire/tests` runs against a
 scripted fake of `wpctl`, `amixer`, `pw-dump`, `pw-cli` and the child process. They
 need no hardware or PipeWire.
