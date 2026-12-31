@@ -9,9 +9,12 @@ What it controls, and how every value is read back:
 * output volume / mute: `wpctl set-volume|set-mute`, read back with
   `wpctl get-volume`.
 * microphone volume / mute and sidetone: the headset's own USB mixer controls
-  through `amixer cset`, read back with `amixer cget`. WirePlumber creates no
-  capture node for this headset (its card profile is output-only), so the ALSA
-  mixer is the only honest path to the microphone gain.
+  through `amixer cset`, read back with `amixer cget`. By default WirePlumber
+  creates no capture node for this headset (its card profile is output-only),
+  so the ALSA mixer is the only honest path to the microphone gain.
+* microphone software boost: `wpctl set-volume` on the capture node, read back
+  with `wpctl get-volume`. Only offered when the headset has a capture node,
+  which needs a card profile with an input.
 * equaliser: a six-band PipeWire filter-chain (builtin `bq_*` biquads) run as a
   detached `pipewire -c <conf>` process. Gains change live with
   `pw-cli set-param ... Props` and are read back from the filter node's
@@ -354,7 +357,7 @@ class KrakenAudio:
 
     # -- descriptor ---------------------------------------------------------
 
-    def descriptor(self, sink):
+    def descriptor(self, sink, source=None):
         settings = {
             "output.volume": {
                 "kind": "slider",
@@ -374,14 +377,6 @@ class KrakenAudio:
                 "step": 1,
             },
             "mic.mute": {"kind": "toggle", "label": "Mute microphone"},
-            "mic.boost": {
-                "kind": "slider",
-                "label": "Software boost",
-                "unit": "%",
-                "min": 100,
-                "max": BOOST_MAX,
-                "step": 5,
-            },
             "sidetone.enabled": {"kind": "toggle", "label": "Sidetone (hear yourself)"},
             "sidetone.volume": {
                 "kind": "slider",
@@ -401,6 +396,19 @@ class KrakenAudio:
                 ],
             },
         }
+        mic_keys = ["mic.volume", "mic.mute", "sidetone.enabled", "sidetone.volume"]
+        # The boost acts on the capture node, and the default card profile has
+        # none, so it is only offered when there is something to boost.
+        if source is not None:
+            mic_keys.insert(2, "mic.boost")
+            settings["mic.boost"] = {
+                "kind": "slider",
+                "label": "Software boost",
+                "unit": "%",
+                "min": 100,
+                "max": BOOST_MAX,
+                "step": 5,
+            }
         band_keys = []
         for index, (label, _kind, _freq, _q) in enumerate(BANDS, start=1):
             key = f"eq.band.{index}"
@@ -417,7 +425,7 @@ class KrakenAudio:
             {"id": "audio", "label": "Audio", "order": 0,
              "settings": ["output.volume", "output.mute"]},
             {"id": "microphone", "label": "Microphone", "order": 1,
-             "settings": ["mic.volume", "mic.mute", "mic.boost", "sidetone.enabled", "sidetone.volume"]},
+             "settings": mic_keys},
             {"id": "equaliser", "label": "Equaliser", "order": 2,
              "settings": ["eq.enabled", "eq.route", "eq.preset", *band_keys]},
         ]
@@ -869,8 +877,11 @@ def handle(device, message):
             "requires": {"abi": 1},
         }
     if op == "enumerate":
-        sink = device.find_sink()
-        return {"devices": [device.descriptor(sink)] if sink else []}
+        dump = device.dump()
+        sink = device.find_sink(dump)
+        if sink is None:
+            return {"devices": []}
+        return {"devices": [device.descriptor(sink, device.find_source(sink["card"], dump))]}
     if op in ("open", "read", "apply", "events"):
         if message.get("id") != DEVICE_ID:
             return fail("disconnected", f"unknown device {message.get('id')!r}")

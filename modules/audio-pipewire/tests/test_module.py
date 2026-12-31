@@ -28,6 +28,7 @@ class FakeSystem:
 
     def __init__(self):
         self.present = True
+        self.has_source = True  # a card profile with an input; the default has none
         self.volume = 0.57
         self.muted = False
         self.source_volume = 1.0
@@ -84,7 +85,7 @@ class FakeSystem:
                                        "alsa.components": "USB1532:056d", "alsa.card": 3}},
                 }
             )
-        if self.present:
+        if self.present and self.has_source:
             nodes.append(
                 {
                     "id": 120,
@@ -307,6 +308,20 @@ class OutputAndMic(unittest.TestCase):
         for value in (99, 501, "x", True):
             self.assertEqual(apply_error(device, "mic.boost", value), "rejected", value)
         self.assertEqual(fake.source_volume, 1.0)
+
+    def test_mic_boost_is_only_offered_with_a_capture_node(self):
+        fake, device = make()
+        info = mod.handle(device, {"op": "enumerate"})["devices"][0]
+        self.assertIn("mic.boost", info["settings"])
+        fake.has_source = False  # the headset's default, output-only profile
+        info = mod.handle(device, {"op": "enumerate"})["devices"][0]
+        self.assertNotIn("mic.boost", info["settings"])
+        paneled = [key for panel in info["panels"] for key in panel["settings"]]
+        self.assertEqual(sorted(paneled), sorted(info["settings"]))
+        state = mod.handle(device, {"op": "read", "id": mod.DEVICE_ID})["state"]
+        self.assertNotIn("mic.boost", state)
+        self.assertEqual(state["mic.volume"], 100)
+        self.assertEqual(apply_error(device, "mic.boost", 200), "disconnected")
 
     def test_mic_mute_is_the_inverse_of_the_capture_switch(self):
         fake, device = make()
